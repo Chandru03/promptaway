@@ -7,6 +7,11 @@ protocol Conversation: AnyObject {
     func send(prompt: String) -> Bool
     func answer(_ requestId: String, _ response: [String: Any])
     func interrupt()
+    /// Moves running commands to the background, so the turn can go on.
+    func background()
+    var canBackground: Bool { get }
+    /// Commands still running after their turn. Closing Claude would stop them.
+    var hasBackground: Bool { get }
 }
 
 /// Turns Claude's output into events. The hub's queue only.
@@ -17,14 +22,16 @@ final class ClaudeStream {
         case ask(requestId: String, tool: String, input: [String: Any])
         case cancelAsk(requestId: String)
         case failed(String)
+        case tasks
         case ended
     }
 
     private(set) var isWorking = false
     private(set) var lastActive = Date()
     var stopping = false
+    fileprivate(set) var foreground: Set<String> = [], backgroundCount = 0
     private var buffer = Data()
-    private let onEvent: (Event) -> Void
+    fileprivate let onEvent: (Event) -> Void
     private let write: ([String: Any]) -> Void
 
     init(write: @escaping ([String: Any]) -> Void, onEvent: @escaping (Event) -> Void) { self.write = write; self.onEvent = onEvent }
@@ -58,7 +65,9 @@ final class ClaudeStream {
             }
         case "bridge_hello":
             setWorking(row["working"] as? Bool == true)
+            (row["tasks"] as? [[String: Any]])?.forEach(handle)
             (row["pending"] as? [[String: Any]])?.forEach(handle)
+        case "system": task(row)
         case "bridge_stopping": stopping = true
         case "control_cancel_request":
             if let id = row["request_id"] as? String { onEvent(.cancelAsk(requestId: id)) }
@@ -76,11 +85,28 @@ final class ClaudeStream {
                 onEvent(.failed((row["result"] as? String ?? "Claude stopped before finishing. Send your prompt again.").clipped(400)))
             }
             stopping = false
+            foreground = []
             setWorking(false)
         case "assistant":
             setWorking(true)
         default: break
         }
+    }
+}
+
+extension ClaudeStream {
+    fileprivate func task(_ row: [String: Any]) {
+        let before = (foreground, backgroundCount), id = row["task_id"] as? String ?? ""
+        switch row["subtype"] as? String {
+        case "task_started": if row["is_backgrounded"] as? Bool != true { foreground.insert(id) }
+        case "task_updated":
+            let patch = row["patch"] as? [String: Any]
+            if patch?["is_backgrounded"] as? Bool == true || patch?["end_time"] != nil { foreground.remove(id) }
+        case "task_notification": foreground.remove(id)
+        case "background_tasks_changed": backgroundCount = (row["tasks"] as? [[String: Any]])?.filter { $0["ambient"] as? Bool != true }.count ?? 0
+        default: return
+        }
+        if before != (foreground, backgroundCount) { onEvent(.tasks) }
     }
 }
 
@@ -92,6 +118,8 @@ final class Runner: Conversation {
     let sessionId: String
     var isWorking: Bool { stream.isWorking }
     var lastActive: Date { stream.lastActive }
+    var canBackground: Bool { isWorking && !stream.foreground.isEmpty }
+    var hasBackground: Bool { stream.backgroundCount > 0 }
     var pid: Int32 { process.processIdentifier }
 
     private let queue: DispatchQueue
@@ -150,6 +178,8 @@ final class Runner: Conversation {
         stream.stopping = true
         write(["type": "control_request", "request_id": UUID().uuidString, "request": ["subtype": "interrupt"]])
     }
+
+    func background() { write(["type": "control_request", "request_id": UUID().uuidString, "request": ["subtype": "background_tasks"]]) }
 
     /// Closing input lets Claude finish writing and exit cleanly.
     func finish() {

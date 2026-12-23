@@ -51,6 +51,14 @@ final class API {
         case ("POST", "sessions", 3) where parts[2] == "prompt":
             guard let (text, receipt) = prompt(body) else { return bad(connection) }
             hub.prompt(parts[1], text: text, receipt: receipt, copy: body["copy"] as? Bool == true) { result in self.reply(connection, result.map { ["session": $0] }) }
+        case ("POST", "sessions", 3) where parts[2] == "move":
+            hub.move(parts[1], now: body["now"] as? Bool == true) { result in self.reply(connection, result.map { ["ok": true] }) }
+        case ("POST", "sessions", 3) where parts[2] == "background":
+            reply(connection, hub.background(parts[1]).map { ["ok": true] })
+        case ("POST", "sessions", 5) where parts[2] == "queue" && parts[4] == "now":
+            reply(connection, hub.sendNow(parts[1], parts[3]).map { ["ok": true] })
+        case ("POST", "sessions", 5) where parts[2] == "queue" && parts[4] == "remove":
+            reply(connection, hub.unqueue(parts[1], parts[3]).map { ["ok": true] })
         case ("POST", "sessions", 3) where parts[2] == "stop":
             reply(connection, hub.stop(parts[1]).map { ["ok": true] })
         case ("POST", "approvals", 2):

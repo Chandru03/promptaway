@@ -16,6 +16,8 @@ public final class Store {
         var receiptOrder: [String] = []
         var available = true
         var allowLocalNetwork = false
+        var queues: [String: [QueuedPrompt]]?    // by session
+        var moving: [String]?                    // sessions to take over when their turn ends
         var running: [String: String]?           // our own Claude processes and their sessions, in case we restart
     }
 

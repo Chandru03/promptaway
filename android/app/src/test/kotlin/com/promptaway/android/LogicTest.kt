@@ -102,4 +102,13 @@ class LogicTest {
         assertNull(Wire.event("""{"type":"future"}"""))
         assertEquals(Event.Ping, Wire.event("""{"type":"ping"}"""))
     }
+
+    @Test fun waitingPromptsAndMoving() {
+        val state = Wire.state(JSONObject("""{"sessions":[{"id":"a","promptMode":"direct","canBackground":true,"queue":[{"id":"q1","text":"first"},{"id":"q2","text":"second","held":"Stopped"}]},
+            {"id":"b","promptMode":"copy","move":"ready","note":"Why"},{"id":"c","promptMode":"blocked","move":"brandNew"}]}"""))
+        val (a, b, c) = state.sessions
+        assertEquals(listOf(Queued("q1", "first", null), Queued("q2", "second", "Stopped")), a.queue)
+        assertTrue(a.canBackground && a.move == null && b.move == Move.Ready && b.note == "Why" && b.queue.isEmpty())
+        assertNull("an unknown kind of move offers nothing", c.move)
+    }
 }

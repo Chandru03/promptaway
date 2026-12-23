@@ -13,6 +13,20 @@ public enum PromptMode: String, Codable, Sendable {
     case blocked        // open elsewhere and mid-turn
 }
 
+/// A prompt waiting for Claude to finish. `held` says why it isn't sent by itself any more.
+public struct QueuedPrompt: Codable, Equatable, Sendable {
+    public var id: String
+    public var text: String
+    public var held: String?
+}
+
+/// For a session we can't join: closing it where it's open and carrying on with the same conversation here.
+public enum Move: String, Codable, Sendable {
+    case ready          // idle, so it can move at once
+    case busy           // mid-turn: move when it finishes, or stop it now
+    case pending        // asked for, and waiting for the turn to finish
+}
+
 public struct SessionInfo: Codable, Identifiable, Equatable, Sendable {
     public var id: String
     public var title: String
@@ -26,6 +40,9 @@ public struct SessionInfo: Codable, Identifiable, Equatable, Sendable {
     public var closed = false            // not running, but a prompt opens the same conversation again
     public var note: String?             // why this very session can't be prompted, in words for the person
     public var needsReload = false       // reloading its VS Code window would connect it
+    public var move: Move?
+    public var queue: [QueuedPrompt] = []
+    public var canBackground = false     // a command is running that can move to the background
 }
 
 public struct Question: Codable, Equatable, Sendable {

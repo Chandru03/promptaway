@@ -35,6 +35,7 @@ public final class Hub: @unchecked Sendable {
     private var shared: [Int32: SharedSession] = [:]      // open in VS Code, by Claude's process id
     private var unreachable: [Int32: Date] = [:]          // since when joining has failed
     private var rejoinScheduled = false
+    private var draining: Set<String> = [], closing: Set<Int32> = []
     private var approvals: [Approval] = []
     private var asked: [String: (input: [String: Any], by: Conversation)] = [:]
     private var editor = EditorSetup.Status.notInstalled
@@ -110,7 +111,7 @@ public final class Hub: @unchecked Sendable {
 
     private func tick() {
         // Free Claude processes that have been quiet for five minutes. They resume on the next prompt.
-        for runner in runners.values where !runner.isWorking && runner.lastActive.timeIntervalSinceNow < -300 { release(runner) }
+        for runner in runners.values where !runner.isWorking && !runner.hasBackground && runner.lastActive.timeIntervalSinceNow < -300 { release(runner) }
         scanSaved()
         if store.state.available, server?.isReady != true { restartServer() }
         editor = EditorSetup.status(home: store.folder)
@@ -270,6 +271,7 @@ public final class Hub: @unchecked Sendable {
     }
 
     private func apply(_ rows: [ClaudeCLI.Listed]) {
+        let openBefore = Set(listed.map(\.id))
         // The answer can be a moment old, and a joined session is open for as long as its process lives.
         let known = Set(rows.map(\.pid))
         listed = rows.filter { $0.pid == 0 || Processes.isAlive($0.pid) }
@@ -277,11 +279,15 @@ public final class Hub: @unchecked Sendable {
         let ours = own.filter { Processes.isOurs($0.key) }
         if ours != own { own = ours; saveOwn() }
         hasListed = true
+        if !openBefore.isSubset(of: listed.map(\.id)) { lastScan = .distantPast }      // one was closed, so look for it
         joinShared()
         // Someone opened a session we had continued. It's theirs again as soon as the turn is over.
         for row in elsewhere { if let runner = runners[row.id], !runner.isWorking { release(runner) } }
+        for row in elsewhere where moving.contains(row.id) && (isIdle(row) || canJoin(row)) { takeOver(row) { _ in } }
+        for id in moving where !listed.contains(where: { $0.id == id }) { setMoving(id, false) }
         updateModified()
         scanSaved()
+        (store.state.queues ?? [:]).keys.forEach(drain)
         publish()
     }
 
@@ -345,15 +351,16 @@ public final class Hub: @unchecked Sendable {
         queue.asyncAfter(deadline: .now() + 0.3) { self.rejoinScheduled = false; self.joinShared(); self.publish() }
     }
 
+    private func isIdle(_ row: ClaudeCLI.Listed) -> Bool { row.status == "idle" && row.waitingFor == nil }
+
     /// Why a session that's open elsewhere can't be prompted. Says only what we know to be true.
     private func note(for row: ClaudeCLI.Listed) -> (text: String, needsReload: Bool) {
         let path = Processes.path(row.pid)
         if canJoin(row) { return ("Your Mac can't reach this session right now. It keeps trying.", false) }
         if path.contains("/.vscode/extensions/") {
-            return editor == .on ? ("This session isn't connected to your phone yet, so you can only follow it here. To connect it, reload its VS Code window once: press Cmd+Shift+P and choose Reload Window.", true)
-                                 : ("You can follow this session here. To prompt it too, open Promptaway on your Mac, choose Sessions, then Connect.", false)
+            return ("VS Code started this session without Promptaway, so it has to move before you can prompt it. It stays the same conversation, but commands it left running in the background stop. To use it in VS Code again later, send a message in the same tab.", editor == .on)
         }
-        return ("This session is open in \(path.contains("/extensions/") ? "another editor" : "a terminal"), so you can only follow it here. Once it's closed on your Mac, you can carry on with it from your phone.", false)
+        return ("This session is open in \(path.contains("/extensions/") ? "another editor" : "a terminal"), so it has to move before you can prompt it. It stays the same conversation, but it closes there, and commands it left running in the background stop.", false)
     }
 
     /// Live text is only sent across while a phone has that conversation open.
@@ -386,30 +393,33 @@ public final class Hub: @unchecked Sendable {
         var result = store.state.sessions.filter { !outsideIds.contains($0.id) && ($0.updatedAt > week || runners[$0.id] != nil) }.suffix(20).map { session in
             SessionInfo(id: session.id, title: session.title, project: (session.cwd as NSString).lastPathComponent, path: short(session.cwd),
                         status: approvals.contains { $0.sessionId == session.id } ? .needsYou : (runners[session.id]?.isWorking ?? finishing.contains(session.id)) ? .working : .idle,
-                        promptMode: .direct, startedFromPhone: session.reopened != true, updatedAt: max(session.updatedAt, modified[session.id] ?? 0), error: errors[session.id])
+                        promptMode: .direct, startedFromPhone: session.reopened != true, updatedAt: max(session.updatedAt, modified[session.id] ?? 0), error: errors[session.id],
+                        queue: waiting(for: session.id), canBackground: runners[session.id]?.canBackground == true)
         }
         result += outside.map { row in
             if let live = shared[row.pid] {
                 let mine = approvals.contains { $0.sessionId == row.id }
                 return SessionInfo(id: row.id, title: row.name ?? "Untitled session", project: (row.cwd as NSString).lastPathComponent, path: short(row.cwd),
                                    status: mine ? .needsYou : live.isWorking ? .working : .idle, promptMode: .direct, startedFromPhone: false,
-                                   updatedAt: modified[row.id] ?? row.startedAt / 1000, error: errors[row.id])
+                                   updatedAt: modified[row.id] ?? row.startedAt / 1000, error: errors[row.id], queue: waiting(for: row.id), canBackground: live.canBackground)
             }
             // The connection dropped for a moment. Prompts wait for it, so nothing changes for the person.
             if canJoin(row), (unreachable[row.pid] ?? Date()).timeIntervalSinceNow > -10 {
                 return SessionInfo(id: row.id, title: row.name ?? "Untitled session", project: (row.cwd as NSString).lastPathComponent, path: short(row.cwd),
                                    status: row.status == "idle" ? .idle : .working, promptMode: .direct, startedFromPhone: false,
-                                   updatedAt: modified[row.id] ?? row.startedAt / 1000)
+                                   updatedAt: modified[row.id] ?? row.startedAt / 1000, queue: waiting(for: row.id))
             }
+            let isMoving = moving.contains(row.id)
             let note = note(for: row)
             let status: SessionStatus = row.waitingFor != nil || row.status == "waiting" ? .waitingAtMac : row.status == "idle" ? .idle : .working
             return SessionInfo(id: row.id, title: row.name ?? "Untitled session", project: (row.cwd as NSString).lastPathComponent, path: short(row.cwd),
-                               status: status, promptMode: status == .idle && !canJoin(row) ? .copy : .blocked, startedFromPhone: false,
-                               updatedAt: modified[row.id] ?? row.startedAt / 1000, note: note.text, needsReload: note.needsReload)
+                               status: status, promptMode: isMoving ? .direct : status == .idle && !canJoin(row) ? .copy : .blocked, startedFromPhone: false,
+                               updatedAt: modified[row.id] ?? row.startedAt / 1000, error: errors[row.id], note: isMoving ? nil : note.text, needsReload: note.needsReload,
+                               move: isMoving ? .pending : canJoin(row) ? nil : status == .idle ? .ready : .busy, queue: waiting(for: row.id))
         }
         result += closed.map {
             SessionInfo(id: $0.id, title: $0.title, project: ($0.cwd as NSString).lastPathComponent, path: short($0.cwd), status: .idle,
-                        promptMode: .direct, startedFromPhone: false, updatedAt: $0.updatedAt, closed: true)
+                        promptMode: .direct, startedFromPhone: false, updatedAt: $0.updatedAt, closed: true, queue: waiting(for: $0.id))
         }
         let order: [SessionStatus: Int] = [.needsYou: 0, .waitingAtMac: 1, .working: 2, .idle: 3]
         return result.sorted { (order[$0.status]!, -$0.updatedAt) < (order[$1.status]!, -$1.updatedAt) }
@@ -521,14 +531,144 @@ public final class Hub: @unchecked Sendable {
         runners[id] ?? listed.first { $0.id == id && shared[$0.pid] != nil }.flatMap { shared[$0.pid] }
     }
 
+    // Prompts written while Claude works. We hold them, not Claude, so they can be seen, removed and survive a restart.
+
+    private func waiting(for id: String) -> [QueuedPrompt] { store.state.queues?[id] ?? [] }
+
+    private func setQueue(_ id: String, _ prompts: [QueuedPrompt]) {
+        var all = store.state.queues ?? [:]
+        all[id] = prompts.isEmpty ? nil : prompts
+        store.state.queues = all
+        store.save()
+        publish()
+    }
+
+    /// Stops the queue until the person decides, because what came before didn't end well.
+    private func hold(_ id: String, _ reason: String) {
+        var prompts = waiting(for: id)
+        guard !prompts.isEmpty else { return }
+        prompts[0].held = reason
+        setQueue(id, prompts)
+    }
+
+    func prompt(_ id: String, text: String, receipt: String, copy: Bool, done: @escaping (Result<String, HubError>) -> Void) {
+        if let earlier = store.state.receipts[receipt] { return done(.success(earlier)) }
+        guard !copy, conversation(id)?.isWorking == true || moving.contains(id) || !waiting(for: id).isEmpty else {
+            return open(id, text: text, receipt: receipt, copy: copy, done: done)
+        }
+        guard waiting(for: id).count < 20 else { return done(.failure(HubError(409, "20 prompts are already waiting. Remove one first."))) }
+        store.remember(receipt: receipt, session: id)
+        setQueue(id, waiting(for: id) + [QueuedPrompt(id: receipt, text: text)])
+        done(.success(id))
+        drain(id)
+    }
+
+    /// Sends the next waiting prompt when Claude is free.
+    private func drain(_ id: String) { drain(id, patience: 5) }
+    private func drain(_ id: String, patience: Double) {
+        guard let next = waiting(for: id).first, next.held == nil, !draining.contains(id), !moving.contains(id), hasListed else { return }
+        if let live = conversation(id) {
+            // Just after joining we don't know yet whether it's working, so ask the list too.
+            guard !live.isWorking, live is Runner || listed.contains(where: { $0.id == id && isIdle($0) }) else { return }
+        }
+        draining.insert(id)
+        // If the session has just closed, give an editor that's reloading time to open it again.
+        queue.asyncAfter(deadline: .now() + (conversation(id) == nil ? patience : 0)) { [self] in
+            guard waiting(for: id).first == next, conversation(id)?.isWorking != true else { draining.remove(id); return }
+            open(id, text: next.text, receipt: "queued-" + next.id, copy: false) { [self] result in
+                draining.remove(id)
+                switch result {
+                case .success: setQueue(id, waiting(for: id).filter { $0.id != next.id })
+                case .failure(let error): hold(id, error.message)
+                }
+            }
+        }
+    }
+
+    /// Puts one prompt first and stops the current turn, so it goes at once.
+    func sendNow(_ id: String, _ promptId: String) -> Result<Void, HubError> {
+        var prompts = waiting(for: id)
+        guard let index = prompts.firstIndex(where: { $0.id == promptId }) else { return .failure(HubError(409, "This prompt was already sent or removed.")) }
+        var first = prompts.remove(at: index)
+        first.held = nil
+        setQueue(id, [first] + prompts)
+        if moving.contains(id), let row = elsewhere.first(where: { $0.id == id }) { takeOver(row) { _ in } }
+        else if let live = conversation(id), live.isWorking { interrupt(id, live) }
+        else { drain(id) }
+        return .success(())
+    }
+
+    func unqueue(_ id: String, _ promptId: String) -> Result<Void, HubError> {
+        guard waiting(for: id).contains(where: { $0.id == promptId }) else { return .failure(HubError(409, "This prompt was already sent.")) }
+        let held = waiting(for: id).first?.held
+        setQueue(id, waiting(for: id).filter { $0.id != promptId })
+        if let held { hold(id, held) }       // removing one prompt doesn't release the others
+        drain(id)
+        return .success(())
+    }
+
+    func background(_ id: String) -> Result<Void, HubError> {
+        guard let live = conversation(id), live.canBackground else { return .failure(HubError(409, "Nothing is running that can move to the background.")) }
+        live.background()
+        return .success(())
+    }
+
+    // Moving a session we can't join. The old process always ends before ours starts, so there's never a second one.
+
+    private var moving: [String] { store.state.moving ?? [] }
+
+    private func setMoving(_ id: String, _ on: Bool) {
+        store.state.moving = moving.filter { $0 != id } + (on ? [id] : [])
+        store.save()
+        publish()
+    }
+
+    func move(_ id: String, now: Bool, done: @escaping (Result<Void, HubError>) -> Void) {
+        cli.list { rows in
+            self.queue.async { [self] in
+                guard let rows else { return done(.failure(HubError(503, "Your Mac couldn't check this session. Try again."))) }
+                apply(rows)
+                guard let row = elsewhere.first(where: { $0.id == id }), !canJoin(row) else { return done(.success(())) }    // nothing in the way any more
+                guard now || isIdle(row) else { setMoving(id, true); return done(.success(())) }
+                takeOver(row, done)
+            }
+        }
+    }
+
+    /// Asks the other Claude to close, and carries on with its conversation once it has. Only ever because the person asked.
+    private func takeOver(_ row: ClaudeCLI.Listed, _ done: @escaping (Result<Void, HubError>) -> Void) {
+        guard !canJoin(row) else { setMoving(row.id, false); return done(.success(())) }
+        guard closing.insert(row.pid).inserted else { return done(.success(())) }
+        guard row.pid > 1, own[row.pid] == nil, Processes.path(row.pid).contains("claude"), kill(row.pid, SIGTERM) == 0 || errno == ESRCH else {
+            closing.remove(row.pid); setMoving(row.id, false)
+            return done(.failure(HubError(503, "Your Mac couldn't close this session, so nothing changed.")))
+        }
+        func check(_ left: Int) {
+            guard Processes.isAlive(row.pid) else {
+                closing.remove(row.pid)
+                listed.removeAll { $0.pid == row.pid }
+                if !store.state.sessions.contains(where: { $0.id == row.id }) { addSession(row.id, cwd: row.cwd, title: row.name ?? "Untitled session", reopened: true) }
+                setMoving(row.id, false)
+                drain(row.id, patience: 0)
+                return done(.success(()))
+            }
+            guard left > 0 else {
+                closing.remove(row.pid); setMoving(row.id, false)
+                return done(.failure(HubError(503, "This session didn't close on your Mac, so nothing changed. Try again.")))
+            }
+            queue.asyncAfter(deadline: .now() + 0.2) { check(left - 1) }
+        }
+        check(50)
+    }
+
     /// Before opening a conversation that isn't running, asks Claude Code again whether something else has it open.
-    func prompt(_ id: String, text: String, receipt: String, copy: Bool, until: Date = Date().addingTimeInterval(10), done: @escaping (Result<String, HubError>) -> Void) {
+    private func open(_ id: String, text: String, receipt: String, copy: Bool, until: Date = Date().addingTimeInterval(10), done: @escaping (Result<String, HubError>) -> Void) {
         // A dropped connection or a process that's still closing is over in a moment, so wait for it.
         let joining = conversation(id) == nil && elsewhere.contains { $0.id == id && canJoin($0) }
         if store.state.receipts[receipt] == nil, joining || isClosing(id) {
             guard until > Date() else { return done(.failure(HubError(503, "This session is still busy on your Mac. Your prompt wasn't sent. Try again in a moment."))) }
             if joining { joinShared() }
-            queue.asyncAfter(deadline: .now() + 0.25) { self.prompt(id, text: text, receipt: receipt, copy: copy, until: until, done: done) }
+            queue.asyncAfter(deadline: .now() + 0.25) { self.open(id, text: text, receipt: receipt, copy: copy, until: until, done: done) }
             return
         }
         let isOpen = conversation(id) != nil || elsewhere.contains { $0.id == id }
@@ -555,7 +695,7 @@ public final class Hub: @unchecked Sendable {
             runner = live
         } else if let outside = elsewhere.first(where: { $0.id == id }) {
             // Two processes writing one conversation can lose messages, so never resume it here.
-            guard copy else { return .failure(HubError(409, "This session isn't connected to your phone. Reopen it in VS Code, or continue in a copy.")) }
+            guard copy else { return .failure(HubError(409, "This session isn't connected to your phone. Choose Continue on this phone first.")) }
             guard outside.status == "idle", outside.waitingFor == nil else {
                 return .failure(HubError(409, "This session is still working on your Mac. Try again when it finishes."))
             }
@@ -608,7 +748,7 @@ public final class Hub: @unchecked Sendable {
 
     private func startRunner(_ id: String, cwd: String, start: Runner.Start) -> Runner? {
         if runners.count >= 6 {
-            guard let quiet = runners.values.filter({ !$0.isWorking }).min(by: { $0.lastActive < $1.lastActive }) else { return nil }
+            guard let quiet = runners.values.filter({ !$0.isWorking && !$0.hasBackground }).min(by: { $0.lastActive < $1.lastActive }) else { return nil }
             release(quiet)
         }
         weak var created: Runner?
@@ -626,6 +766,7 @@ public final class Hub: @unchecked Sendable {
         switch event {
         case .working(let working):
             if !working { refreshList() }
+            if !working { queue.async { self.drain(id) } }
             if working { errors[id] = nil }
             else { dropApprovals { $0.sessionId == id }; broadcast(["type": "draft", "session": id, "reset": true, "text": ""], session: id) }
         case .draft(let reset, let text):
@@ -651,7 +792,10 @@ public final class Hub: @unchecked Sendable {
                                       tool: ToolText.title(tool), summary: ToolText.summary(tool, input).clipped(300), detail: ToolText.detail(tool, input),
                                       questions: tool == "AskUserQuestion" ? ToolText.questions(input) : nil, createdAt: Date().timeIntervalSince1970))
         case .cancelAsk(let requestId): dropApprovals { $0.id == "\(id):\(requestId)" }
-        case .failed(let message): errors[id] = message
+        case .failed(let message):
+            errors[id] = message
+            hold(id, "Not sent, because Claude's last turn ended with an error.")
+        case .tasks: break
         case .ended:
             dropApprovals { $0.sessionId == id }
             if let runner = source as? Runner {
@@ -696,10 +840,16 @@ public final class Hub: @unchecked Sendable {
     }
 
     func stop(_ id: String) -> Result<Void, HubError> {
+        if moving.contains(id), let row = elsewhere.first(where: { $0.id == id }) { hold(id, "Not sent, because you stopped Claude."); takeOver(row) { _ in }; return .success(()) }
         guard let runner = conversation(id), runner.isWorking else { return .failure(HubError(409, "This session isn't running from Promptaway.")) }
+        hold(id, "Not sent, because you stopped Claude.")
+        interrupt(id, runner)
+        return .success(())
+    }
+
+    private func interrupt(_ id: String, _ runner: Conversation) {
         // Claude waits for pending requests, so close them before interrupting.
         for approval in approvals where approval.sessionId == id { _ = answer(approval.id, allow: false, answers: nil, note: "The user stopped this turn.") }
         runner.interrupt()
-        return .success(())
     }
 }

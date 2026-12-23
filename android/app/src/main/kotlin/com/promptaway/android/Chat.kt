@@ -119,11 +119,11 @@ private fun Log(model: AppModel, id: String, session: Session?, modifier: Modifi
     val list = remember(id) { LazyListState() }
     // Lists hold their place when something is added, which would leave a new message just out of view.
     // So follow the end, unless the person has scrolled up to read. Their own prompt always shows.
-    val newest = Triple(waiting.size, rows.firstOrNull()?.key, session?.status)
+    val newest = Triple(waiting.size + session?.queue.orEmpty().size, rows.firstOrNull()?.key, session?.status)
     val before = remember(id) { arrayOf(newest) }
     SideEffect {
         if (before[0] != newest) {
-            val sent = waiting.size > before[0].first
+            val sent = newest.first > before[0].first
             before[0] = newest
             if (sent || (list.firstVisibleItemIndex <= 1 && !list.isScrollInProgress)) list.requestScrollToItem(0)
         }
@@ -137,6 +137,7 @@ private fun Log(model: AppModel, id: String, session: Session?, modifier: Modifi
         }
         session?.error?.let { item("error") { Text(it, Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(palette.badTint).padding(14.dp, 10.dp), color = palette.bad) } }
         items(waiting.asReversed(), { it.id }) { UnsentBubble(model, it) }
+        items(session?.queue.orEmpty().asReversed(), { it.id }) { QueuedBubble(model, id, it) }
         items(rows, { it.key }, { it::class }) { row ->
             when (row) {
                 is Line.Me -> Bubble { SelectionContainer { Text(row.text, color = palette.onTint) } }
@@ -164,6 +165,17 @@ private fun UnsentBubble(model: AppModel, entry: Unsent) = Bubble(faded = true) 
     if (entry.failed != null) Row(Modifier.padding(top = 8.dp), Arrangement.spacedBy(8.dp)) {
         Pill("Try again", tone = Tone.Plain) { model.retry(entry.id) }
         Pill("Remove", tone = Tone.Plain) { model.discard(entry.id) }
+    }
+}
+
+/** Waits on the Mac, so it goes out even if this phone is off. */
+@Composable
+private fun QueuedBubble(model: AppModel, id: String, prompt: Queued) = Bubble(faded = true) {
+    Text(prompt.text, color = palette.onTint)
+    Text(prompt.held ?: "Waiting for Claude to finish", color = palette.onTint.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall)
+    Row(Modifier.padding(top = 8.dp), Arrangement.spacedBy(8.dp)) {
+        Pill("Send now", tone = Tone.Plain) { model.sendNow(id, prompt.id) }
+        Pill("Remove", tone = Tone.Plain) { model.unqueue(id, prompt.id) }
     }
 }
 
@@ -298,45 +310,66 @@ private fun QuestionFields(question: Question, onAnswer: (String) -> Unit) {
 private fun Composer(model: AppModel, id: String, session: Session?) {
     val p = palette
     val text = model.typed[id].orEmpty()
-    val blocked = session == null || session.mode == PromptMode.Blocked
+    // No text field where nothing can be sent.
+    if (session != null && session.mode != PromptMode.Direct) return MoveHere(model, session)
+    val working = session?.status == Status.Working || session?.status == Status.NeedsYou
+    val waiting = session?.queue.orEmpty()
     val hint = when {
         session == null -> if (id == AppModel.NEW) "Starting on your Mac" else if (model.mac == null) null else "This session was closed on your Mac."
         session.closed -> "This session is closed on your Mac. Your prompt opens it again, in the same conversation."
-        session.status == Status.WaitingAtMac -> "Claude is waiting for an answer in the window where this session is open. Only your Mac can answer it."
-        session.mode == PromptMode.Blocked -> session.note ?: "Claude is working in this session on your Mac. You can follow along here."
-        session.mode == PromptMode.Copy -> "Your next prompt starts a copy. The session on your Mac stays as it is."
+        session.move == Move.Pending -> "This session moves to your phone when Claude finishes this turn. Prompts wait until then. Stop moves it now."
         else -> null
     }
+    // Sending again with nothing typed pushes the first waiting prompt through, as in Claude Code.
+    val pushes = text.isBlank() && waiting.isNotEmpty()
+    val canSend = session != null && (text.isNotBlank() || pushes)
     fun send() {
-        if (blocked || text.isBlank()) return
+        if (!canSend) return
+        if (pushes) return model.sendNow(id, waiting.first().id)
         model.typed.remove(id)
-        model.send(id, null, text, copy = session?.mode == PromptMode.Copy)
+        model.send(id, null, text)
     }
-    if (session?.mode == PromptMode.Copy && model.copying[id] != true) return ReadOnly(session.note) { model.copying[id] = true }
-    Column(Modifier.padding(12.dp, 4.dp, 12.dp, 10.dp)) {
-        if (hint != null) Text(hint, Modifier.padding(12.dp, 0.dp, 12.dp, 8.dp), color = p.soft, style = MaterialTheme.typography.bodySmall)
+    Column(Modifier.padding(12.dp, 4.dp, 12.dp, 10.dp), Arrangement.spacedBy(8.dp)) {
+        if (hint != null) Text(hint, Modifier.padding(horizontal = 12.dp), color = p.soft, style = MaterialTheme.typography.bodySmall)
+        AnimatedVisibility(session?.canBackground == true, enter = fadeIn(), exit = fadeOut()) {
+            Pressable({ model.background(id) }, p.low, p.ink, Modifier.heightIn(min = 48.dp)) {
+                Icon(painterResource(R.drawable.below), null, Modifier.padding(start = 14.dp).size(20.dp))
+                Text("Run in background", Modifier.padding(start = 8.dp, end = 18.dp), style = MaterialTheme.typography.labelLarge)
+            }
+        }
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(p.low).padding(4.dp), Arrangement.spacedBy(6.dp), Alignment.Bottom) {
             Box(Modifier.weight(1f).heightIn(min = 48.dp).padding(16.dp, 12.dp, 4.dp, 12.dp), Alignment.CenterStart) {
-                if (text.isEmpty()) Text("Ask Claude", color = p.soft)
+                if (text.isEmpty()) Text(if (working) "Queue a prompt" else "Ask Claude", color = p.soft)
                 BasicTextField(text, { model.typed[id] = it }, Modifier.fillMaxWidth().semantics { contentDescription = "Prompt" }.onPreviewKeyEvent {
                     if (it.key == Key.Enter && it.isCtrlPressed) { if (it.type == KeyEventType.KeyDown) send(); true } else false
                 }, textStyle = MaterialTheme.typography.bodyLarge.copy(color = p.ink), cursorBrush = SolidColor(p.dusk), maxLines = 7)
             }
-            AnimatedVisibility(session?.mode == PromptMode.Direct && (session.status == Status.Working || session.status == Status.NeedsYou), enter = fadeIn(), exit = fadeOut()) {
+            AnimatedVisibility(working, enter = fadeIn(), exit = fadeOut()) {
                 Pressable({ model.stop(id) }, p.high, p.ink, Modifier.size(48.dp)) { Icon(painterResource(R.drawable.stop), "Stop Claude", Modifier.size(22.dp)) }
             }
-            Pressable(::send, p.dusk, p.onDusk, Modifier.size(48.dp), enabled = !blocked && text.isNotBlank()) { Icon(painterResource(R.drawable.send), "Send prompt", Modifier.size(22.dp)) }
+            Pressable(::send, p.dusk, p.onDusk, Modifier.size(48.dp), enabled = canSend) {
+                Icon(painterResource(R.drawable.send), if (pushes) "Send waiting prompt now" else if (working) "Queue prompt" else "Send prompt", Modifier.size(22.dp))
+            }
         }
     }
 }
 
-/** For a session that isn't connected. Its messages still arrive live, but a prompt could only go to a copy. */
+/** For a session that's open on the Mac outside Promptaway. Its messages arrive live, but to prompt it, it has to move here. */
 @Composable
-private fun ReadOnly(note: String?, onCopy: () -> Unit) {
+private fun MoveHere(model: AppModel, session: Session) {
     val p = palette
-    Column(Modifier.padding(12.dp, 4.dp, 12.dp, 10.dp).fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(p.low).padding(18.dp, 14.dp, 14.dp, 14.dp), Arrangement.spacedBy(12.dp)) {
-        Text(note ?: "This session isn't connected to your phone, so you can only follow it here.",
-            color = p.soft, style = MaterialTheme.typography.bodyMedium)
-        Pill("Continue in a copy", onClick = onCopy)
+    var busy by remember(session.id, session.move) { mutableStateOf(false) }
+    fun move(now: Boolean) { busy = true; model.move(session.id, now) { busy = false } }
+    Column(Modifier.padding(12.dp, 4.dp, 12.dp, 10.dp).fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(p.low).padding(18.dp, 16.dp), Arrangement.spacedBy(12.dp)) {
+        Text(session.note ?: "This session can't be prompted from your phone right now.", color = p.soft, style = MaterialTheme.typography.bodyMedium)
+        when (session.move) {
+            Move.Ready -> Pill("Continue on this phone", Modifier.fillMaxWidth(), Tone.Main, !busy) { move(true) }
+            Move.Busy -> {
+                if (session.status != Status.WaitingAtMac) Pill("Continue here when Claude finishes", Modifier.fillMaxWidth(), Tone.Main, !busy) { move(false) }
+                else Text("Claude is waiting for an answer on your Mac. Moving now drops that request.", color = p.soft, style = MaterialTheme.typography.bodyMedium)
+                Pill("Stop Claude and continue now", Modifier.fillMaxWidth(), enabled = !busy) { move(true) }
+            }
+            else -> Unit
+        }
     }
 }

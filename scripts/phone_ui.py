@@ -30,11 +30,17 @@ try:
     g.get_by_role("button",name="Pair phone").wait_for(); g.screenshot(path=S+"/1-pair.png"); g.get_by_role("button",name="Pair phone").click()
     row=g.locator(".row",has_text="weather-app").first; row.wait_for(timeout=20000); g.screenshot(path=S+"/2-home.png")
     print("rows",g.locator(".row").count()); row.click(); g.locator(".claude table").wait_for(); g.wait_for_timeout(300); g.screenshot(path=S+"/3-chat.png")
-    g.get_by_role("button",name="Continue in a copy").click()   # a copy is only ever made on request
+    print("no text field before moving",not g.locator(".field").is_visible()); g.screenshot(path=S+"/3b-move.png")
+    g.get_by_role("button",name="Continue on this phone").click(); g.locator(".field").wait_for(timeout=15000)
     box=g.get_by_label("Prompt",exact=True); box.fill("Use Bash to run exactly: echo hello > greeting.txt"); g.get_by_label("Send prompt").click()
     g.locator(".ask").wait_for(timeout=40000); g.wait_for_timeout(500); g.screenshot(path=S+"/4-ask.png")
     g.get_by_role("button",name="Allow once").click(); g.locator("#halt").wait_for(state="hidden",timeout=40000)
     print("file",os.path.exists(proj+"/greeting.txt"),"one user bubble:",g.locator(".me",has_text="greeting.txt").count()); g.wait_for_timeout(300); g.screenshot(path=S+"/5-done.png")
+    # Prompts written while Claude works
+    box.fill("Without tools, write a 500 word story about a lighthouse"); g.get_by_label("Send prompt").click(); g.locator("#halt").wait_for(timeout=20000)
+    for word in ("mango","guava"): box.fill("Reply with only the word: "+word); g.get_by_label("Queue prompt").click(); g.locator(".unsent",has_text=word).get_by_text("Waiting for Claude").wait_for(timeout=8000)
+    g.screenshot(path=S+"/5b-queue.png"); g.locator(".unsent",has_text="guava").get_by_role("button",name="Remove").click(); g.locator(".unsent",has_text="guava").wait_for(state="detached",timeout=8000)
+    g.get_by_label("Send waiting prompt now").click(); g.locator(".claude",has_text="mango").wait_for(timeout=20000); g.locator("#halt").wait_for(state="hidden",timeout=20000); print("pushed through, guava gone:",g.locator(".me",has_text="guava").count()==0,"mango bubbles",g.locator(".me",has_text="mango").count())
     # Mac disappears, prompt is queued, Mac returns
     srv.send_signal(signal.SIGKILL); srv.wait(); g.locator("#banner").wait_for(timeout=10000)
     box.fill("Reply with only the word: pineapple"); g.get_by_label("Send prompt").click(); g.wait_for_timeout(700); g.screenshot(path=S+"/6-offline.png")

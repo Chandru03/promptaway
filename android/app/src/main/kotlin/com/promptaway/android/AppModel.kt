@@ -45,9 +45,6 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         private set
     fun hideList(hide: Boolean) { listHidden = hide; storage.listHidden = hide }
 
-    /** Sessions the person chose to continue in a copy. Never assumed. */
-    val copying = mutableStateMapOf<String, Boolean>()
-
     private var api = pairing?.let { MacApi(it.host, it.port, it.token) }
     private val sending = Mutex()
 
@@ -140,8 +137,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     // Prompts
 
-    fun send(session: String?, folder: String?, text: String, copy: Boolean = false) {
-        save(unsent + Unsent(UUID.randomUUID().toString(), session, folder, text.trim(), copy = copy))
+    fun send(session: String?, folder: String?, text: String) {
+        save(unsent + Unsent(UUID.randomUUID().toString(), session, folder, text.trim()))
         if (session == null) open(NEW)
         flush()
     }
@@ -156,14 +153,13 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             try {
                 while (true) {
                     val next = unsent.firstOrNull { it.failed == null } ?: break
-                    val body = JSONObject().put("id", next.id).put("text", next.text).put("copy", next.copy)
+                    val body = JSONObject().put("id", next.id).put("text", next.text)
                     val reply = if (next.session != null) api?.post("/api/sessions/${next.session}/prompt", body)
                                 else api?.post("/api/sessions", body.put("folder", next.folder))
                     when (reply) {
                         is Reply.Ok -> {
                             val target = reply.json.getString("session")
-                            // The prompt may have gone to a copy. Later prompts and the open screen follow it.
-                            save(unsent.filter { it.id != next.id }.map { if (next.session != null && it.session == next.session) it.copy(session = target) else it })
+                            save(unsent.filter { it.id != next.id })
                             if (target != next.session && openId == (next.session ?: NEW)) {
                                 typed.remove(openId!!)?.let { typed[target] = it }
                                 open(target)
@@ -177,6 +173,11 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Closes a session where it's open on the Mac and carries on with the same conversation here. */
+    fun move(id: String, now: Boolean, done: () -> Unit) = act(done) { it.post("/api/sessions/$id/move", JSONObject().put("now", now)) }
+    fun sendNow(id: String, prompt: String) = act { it.post("/api/sessions/$id/queue/$prompt/now", JSONObject()) }
+    fun unqueue(id: String, prompt: String) = act { it.post("/api/sessions/$id/queue/$prompt/remove", JSONObject()) }
+    fun background(id: String) = act { it.post("/api/sessions/$id/background", JSONObject()) }
     fun stop(id: String) = act { it.post("/api/sessions/$id/stop", JSONObject()) }
 
     /** Returns through [done] so the buttons can be used again if it failed. */

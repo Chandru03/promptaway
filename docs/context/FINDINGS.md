@@ -25,6 +25,8 @@ Facts that took effort to learn. Checked on 2026-12-23 with Claude Code 2.1.312 
 - Terminal sessions have no such setting. Ideas not tried: channels (research preview), or the session's documented message socket, which can't approve anything.
 - `proc_pidpath` fails while a running program's file is missing, works again once a file is back at the same path, and follows a moved folder.
 - After Promptaway restarts, its old `claude` lives on for a moment under process 1. Remember our process ids, or it looks like someone else's session.
+- When VS Code's Claude is closed with SIGTERM, the tab stays and its next message starts Claude again with `--resume`, using the wrapper setting as it is now. So a session from before Connect becomes connected without a reload.
+- An exited process whose parent hasn't collected it still answers `kill(pid, 0)`. `proc_pidinfo` fails for it.
 - Each bridge uses about 3.4 to 4.1 MB.
 
 ## Android

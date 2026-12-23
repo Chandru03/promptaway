@@ -20,8 +20,12 @@ The Mac's QR code holds `http://<address>:4587/pair#pair=<code>`. A code works o
 | `GET /api/events?session=<id>` | | Server-sent events. `session` is optional. |
 | `GET /api/sessions/<id>/messages` | | `{"items": [...]}`, the most recent 80 |
 | `POST /api/sessions` | `{"id", "folder", "text"}` | `{"session"}`. `folder` must be a `path` from the state. |
-| `POST /api/sessions/<id>/prompt` | `{"id", "text", "copy"?}` | `{"session"}`. `409` if `promptMode` is `copy` and `copy` isn't `true`. With it, the prompt starts a copy and the **new id** is returned. |
-| `POST /api/sessions/<id>/stop` | `{}` | `{"ok": true}` |
+| `POST /api/sessions/<id>/prompt` | `{"id", "text", "copy"?}` | `{"session"}`. `409` if `promptMode` is `copy` and `copy` isn't `true`. With it, the prompt starts a copy and the **new id** is returned. While Claude works, the prompt joins `queue` instead. |
+| `POST /api/sessions/<id>/stop` | `{}` | `{"ok": true}`. Also holds waiting prompts |
+| `POST /api/sessions/<id>/move` | `{"now"?}` | `{"ok": true}`. Closes the session where it's open, then prompts work here. While Claude works it waits for the turn to end, unless `now` is `true` |
+| `POST /api/sessions/<id>/queue/<prompt id>/now` | `{}` | `{"ok": true}`. Interrupts the turn and sends this prompt first |
+| `POST /api/sessions/<id>/queue/<prompt id>/remove` | `{}` | `{"ok": true}` |
+| `POST /api/sessions/<id>/background` | `{}` | `{"ok": true}`. Moves running commands to the background |
 | `POST /api/approvals/<id>` | `{"allow", "answers"?, "note"?}` | `{"ok": true}`. `409` if already answered. |
 
 `id` in a prompt body is a random string of 8 to 64 characters made by the phone. Reuse it when retrying, and the Mac won't run the prompt twice. The Mac remembers the last 200.
@@ -30,9 +34,12 @@ The Mac's QR code holds `http://<address>:4587/pair#pair=<code>`. A code works o
 - `macName`
 - `editorConnected`: VS Code shares the sessions it starts
 - `readiness`: `awake`, `power`, `restart`, `reachable`
-- `sessions[]`: `id`, `title`, `project`, `path`, `status`, `promptMode`, `startedFromPhone`, `updatedAt`, `error`, `closed`, `note`, `needsReload`
+- `sessions[]`: `id`, `title`, `project`, `path`, `status`, `promptMode`, `startedFromPhone`, `updatedAt`, `error`, `closed`, `note`, `needsReload`, `move`, `queue[]`, `canBackground`
   - `closed`: not running on the Mac. A prompt opens the same conversation again, with the same id.
   - `note`: why this session can't be prompted, written for the person. Show it as it is when `promptMode` is `copy` or `blocked`, and don't guess a reason.
+  - `move`: only for a session that can't be prompted yet. `ready` (idle, can move at once), `busy` (mid-turn: offer to wait, or to stop it), `pending` (moves when the turn ends, and prompts wait)
+  - `queue[]`: `id`, `text`, `held`. Prompts waiting on the Mac for Claude to finish. `held` says why one isn't sent by itself any more. Show it, with Send now and Remove.
+  - `canBackground`: a command is running that can move to the background
   - `needsReload`: reloading its VS Code window would connect it
   - `status`: `needsYou`, `working`, `waitingAtMac`, `idle`
   - `promptMode`: `direct` (prompts go into this very session, also when VS Code has it open), `copy` (not connected: show it read-only, and continue in a copy only if the person asks), `blocked` (not connected, and busy on the Mac)

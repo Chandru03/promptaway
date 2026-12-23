@@ -9,6 +9,7 @@ final class Bridge {
     private let outside = DispatchQueue(label: "promptaway.bridge.app")
     private var pending: [String: Data] = [:]   // permission requests nobody has answered
     private var settled: Set<String> = []       // answered from the phone, so VS Code's late reply is dropped
+    private var tasks: [String: Data] = [:]     // what's running, for an app that joins later
     private var working = false, inputOpen = true
     private var app: Int32 = -1, watching = false, queued = 0
     private var listener: Int32 = -1, path = ""
@@ -75,12 +76,20 @@ final class Bridge {
         case "assistant":
             setWorking(true)
             tell(["type": "assistant"])
+        case "system":
+            guard line.has("\"task_"), let row = parse(line), let subtype = row["subtype"] as? String,
+                  ["task_started", "task_updated", "task_notification", "background_tasks_changed"].contains(subtype) else { break }
+            lock.lock()
+            if subtype == "background_tasks_changed" { tasks[subtype] = line }
+            else if let id = row["task_id"] as? String { tasks[id] = subtype == "task_started" ? line : nil }
+            lock.unlock()
+            send(line)
         case "stream_event":
             lock.lock(); let wanted = watching; lock.unlock()
             if wanted { send(line) }
         case "result":
             setWorking(false)
-            lock.lock(); pending = [:]; settled = []; lock.unlock()
+            lock.lock(); pending = [:]; settled = []; tasks = tasks.filter { $0.key == "background_tasks_changed" }; lock.unlock()
             send(line)
         default: break
         }
@@ -105,7 +114,7 @@ final class Bridge {
             setWorking(true)
             write(line, to: input, claudeWrite)
         case "control_request":
-            guard (row["request"] as? [String: Any])?["subtype"] as? String == "interrupt" else { return }
+            guard ((row["request"] as? [String: Any])?["subtype"] as? String).map({ ["interrupt", "background_tasks"].contains($0) }) == true else { return }
             write(line, to: input, claudeWrite)
         default: break
         }
@@ -161,7 +170,7 @@ final class Bridge {
         lock.lock()
         let old = app
         app = client; watching = false; queued = 0
-        let hello: [String: Any] = ["type": "bridge_hello", "working": working, "pending": pending.values.compactMap(parse)]
+        let hello: [String: Any] = ["type": "bridge_hello", "working": working, "tasks": tasks.values.compactMap(parse), "pending": pending.values.compactMap(parse)]
         lock.unlock()
         if old >= 0 { shutdown(old, SHUT_RDWR) }
         tell(hello)

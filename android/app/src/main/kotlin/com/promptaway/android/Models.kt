@@ -7,6 +7,10 @@ import org.json.JSONObject
 enum class Status(val wire: String) { NeedsYou("needsYou"), WaitingAtMac("waitingAtMac"), Working("working"), Idle("idle") }
 enum class PromptMode(val wire: String) { Direct("direct"), Copy("copy"), Blocked("blocked") }
 
+@Immutable data class Queued(val id: String, val text: String, val held: String?)
+/** For a session this phone can't prompt yet: it can move here at once, after its turn, or is about to. */
+enum class Move(val wire: String) { Ready("ready"), Busy("busy"), Pending("pending") }
+
 @Immutable data class Session(
     val id: String, val title: String, val project: String, val path: String, val status: Status,
     val mode: PromptMode, val fromPhone: Boolean, val updatedAt: Double, val error: String?,
@@ -14,6 +18,10 @@ enum class PromptMode(val wire: String) { Direct("direct"), Copy("copy"), Blocke
     val closed: Boolean = false,
     /** The Mac's explanation of why this very session can't be prompted. */
     val note: String? = null,
+    val move: Move? = null,
+    /** Prompts waiting on the Mac for Claude to finish. */
+    val queue: List<Queued> = emptyList(),
+    val canBackground: Boolean = false,
 )
 @Immutable data class Choice(val label: String, val description: String?)
 @Immutable data class Question(val text: String, val choices: List<Choice>, val many: Boolean)
@@ -56,6 +64,9 @@ object Wire {
                     mode = PromptMode.entries.firstOrNull { it.wire == s.optString("promptMode") } ?: PromptMode.Blocked,
                     fromPhone = s.optBoolean("startedFromPhone"), updatedAt = s.optDouble("updatedAt", 0.0), error = s.text("error"),
                     closed = s.optBoolean("closed"), note = s.text("note"),
+                    move = Move.entries.firstOrNull { it.wire == s.optString("move") },
+                    queue = s.optJSONArray("queue").map { Queued(it.getString("id"), it.optString("text"), it.text("held")) },
+                    canBackground = s.optBoolean("canBackground"),
                 )
             },
             approvals = json.optJSONArray("approvals").map { a ->

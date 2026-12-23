@@ -30,6 +30,7 @@ Code changes follow the person's normal instructions. Prefer a branch and a pull
 - Quick checks: `swift build && .build/debug/PromptawayChecks`
 - End to end: `python3 scripts/integration.py` (spends a little of the person's Claude plan)
 - Session sharing with a stand-in editor: `python3 scripts/shared_session.py`
+- Waiting prompts, and moving a session to the phone: `python3 scripts/queue_and_move.py`
 - Phone page: `python3 scripts/phone_ui.py`
 - Android: `cd android && ./gradlew :app:testDebugUnitTest :app:assembleRelease` with JDK 17. The debug build installs beside the real app as "Promptaway test".
 - Mac screens as images: `./scripts/snapshots.sh`
@@ -48,7 +49,7 @@ XCTest and Swift Testing need full Xcode, so checks are a plain executable for n
 ## Rules that protect people
 
 - Never read or store Claude credentials, and never modify the `claude` binary.
-- Never start a second `claude` on a conversation that's open elsewhere. Join it through the bridge, or make a copy if the person asks for one.
+- Never start a second `claude` on a conversation that's open elsewhere. Join it through the bridge. If it can't be joined, the person can ask to move it, which closes the old process before ours starts.
 - VS Code must keep working if Promptaway quits, hangs or is deleted.
 - Never read a whole conversation file. They can exceed 1 GB.
 - Every prompt carries an id, and the Mac must ignore repeats.
