@@ -7,6 +7,7 @@ Updated 2026-12-23. Mac app and first Android app, both 0.1.0. The Android app a
 - Lists every open Claude Code session, including ones in VS Code
 - **One session shared by VS Code and the phone.** Prompts, replies, approvals and Stop go both ways, and the first answer wins. Tested with a stand-in editor and with the real extension in a separate VS Code profile. In Chandru's everyday VS Code, a session connected after a window reload.
 - **Sessions closed on the Mac** in the last two weeks are listed on the phone, and a prompt continues the same conversation. Tested both ways with a stand-in editor.
+- A shared session stays promptable through dropped connections, crashes and restarts, and never gets two Claude processes. Tested with a stand-in editor.
 - Phone page and Android app: pair, read, prompt, approve, stop. Prompts written while the Mac is unreachable are sent once when it returns.
 - Android on an emulator shaped like the Z Fold 8: two panes unfolded, one folded, a half-written prompt survives folding, and the session list can be hidden
 - The Android app on Chandru's Z Fold 8: paired over Tailscale, and the session list shows on the inner screen
@@ -21,7 +22,6 @@ Updated 2026-12-23. Mac app and first Android app, both 0.1.0. The Android app a
 - Other people's Macs. The app isn't notarised.
 
 ## Known limits
-- **Being fixed:** in `scripts/shared_session.py`, the check "the phone could prompt it all along" fails. Around restarts, the session is missing from the list for a few seconds. It's never shown as read-only, and prompts still arrive.
 - If the phone is in the middle of a turn in a reopened session, opening it in VS Code at that moment isn't handled beyond VS Code's own warning.
 - If Promptaway's folder is moved while a session is open in VS Code, that session can't be joined until its window is reloaded. The same goes for a session started in the moment the app is being replaced.
 - Sessions in a terminal, or opened in VS Code before connecting, are read-only on the phone unless the person makes a copy.

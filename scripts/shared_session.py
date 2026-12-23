@@ -152,9 +152,10 @@ try:
     seen, twice, watching = [], [], True
     def watch():
         while watching:
-            try: row = mine()
-            except Exception: row = "away"          # the server is restarting
-            if row != "away": seen.append((row or {}).get("promptMode"))
+            state = call("/api/state")
+            if state is not None:                   # None: the server is down, because we just stopped it
+                row = next((s for s in state.get("sessions", []) if s["id"] == id), None)
+                seen.append(row["promptMode"] if row else "missing")
             time.sleep(0.05)
     def count():
         while watching:
