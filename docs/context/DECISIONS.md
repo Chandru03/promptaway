@@ -13,6 +13,9 @@ Newest first. Edit an entry if it changes, and say why.
 | Android: Compose, Material 3, `HttpURLConnection`, no networking library | Small and quick to start. |
 | Android connects only while it's on screen | No service, polling or wake lock, so it costs no battery in the background. The price is no notifications yet. |
 | Android scans the code itself with CameraX and ZXing | The camera app opened the browser instead of the app. This is the exception to "no third-party dependencies", and adds about 1 MB. |
+| iPhone app: SwiftUI, iOS 18 or later, no third-party code | Hariharan asked for the Android app's design and behaviour on iOS. Same colours, type, wording and rules. Differences follow iOS: swipe from the left edge goes back, and menus and alerts are the system's. |
+| Each developer's iPhone build has its own app id, ending in their team id | An app id can belong to one Apple team only, so a shared one would lock the other person out. |
+| iPhone screens are checked with a Mac build that draws itself | Hariharan didn't want a simulator. It also needs no phone and shows no real sessions. |
 | Tailscale for access from home | Encrypted, no public address and no server for us to run. Every user must install it, so a public release may need an end-to-end encrypted relay. |
 | Local network access is off by default and clearly labelled | It's plain HTTP, and anyone who can prompt Claude can run commands on the Mac. |
 | Phone side starts as a web page | It proves the idea without Xcode, and exercises the same API the native apps will use. |

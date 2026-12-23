@@ -41,3 +41,11 @@ Facts that took effort to learn. Checked on 2026-12-23 with Claude Code 2.1.312 
 - An open lid doesn't stop idle sleep. We hold `PreventUserIdleSystemSleep`.
 - SwiftUI apps build with Command Line Tools only. Tests and iOS need Xcode.
 - SwiftPM's `Bundle.module` doesn't suit a signed app, so the build script copies `web/` into Resources.
+
+## iOS (checked with Xcode 27.3)
+- A free Apple account can have 3 of its apps on a phone at once, and each stops opening after 7 days until it's installed again. `scripts/install-ios.sh` does that.
+- `URLSession`'s `bytes.lines` also splits on characters such as U+2028, which may appear inside our JSON. Split on the newline byte instead.
+- A request's timeout also covers connecting, so a 35 second one would hold up reconnecting to a Mac that's gone. Limit the opening separately.
+- iOS has no direct way to ask whether local network access is allowed. An `NWConnection` that waits with `localNetworkDenied` tells us, also while iOS is still asking.
+- Mobile networks use 100.64.0.0/10 too. The app looks for Tailscale's `fd7a:115c:a1e0::/48` address to say whether it's on.
+- `xcrun devicectl device capture screenshot` takes screenshots of a real iPhone.
