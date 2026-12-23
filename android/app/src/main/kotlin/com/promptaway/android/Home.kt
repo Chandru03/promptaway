@@ -146,6 +146,7 @@ private fun Header(model: AppModel, onHide: (() -> Unit)?) {
                     // Android shows its own question only once or twice. After that, only its settings can change it.
                     context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
                 })
+                DropdownMenuItem({ Text("Show Mac screen") }, { menu = false; model.screenOpen = true })
                 DropdownMenuItem({ Text("Unpair this phone") }, { menu = false; leaving = true })
             }
         }

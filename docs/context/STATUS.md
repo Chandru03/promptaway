@@ -16,7 +16,10 @@ Updated 2026-12-24. Mac app and first Android app, both 0.1.0. The Android app a
 - The Android app on Chandru's Z Fold 8: paired over Tailscale, and the session list shows on the inner screen
 - Mac app memory: about 20 MB with sharing on. Idle CPU, measured before sharing was added: about 0.01 s in 35 s
 
+- **The Mac's screen on the Fold**, at up to the display's rate (60 on Chandru's MacBook Air), with a Mac keyboard, a trackpad with Mac gestures, and typing with the phone's own keyboard. Chandru saw the picture on the Fold, at about 28 frames a second before the speed-up. The controls were tested on the emulator against the Mac's test mode, which posts nothing.
+
 ## Not tested yet
+- Controlling the real Mac from the Fold, and the speed after the 60 fps changes
 - Longer everyday use of a shared session in Chandru's VS Code
 - The Android scanner on a real code. Chandru's Fold is paired, but we didn't confirm how.
 - Notifications on the Fold itself: Samsung's own battery rules, Tailscale while the phone sleeps, and the battery used
@@ -37,8 +40,7 @@ Updated 2026-12-24. Mac app and first Android app, both 0.1.0. The Android app a
 - "Allow for this session" isn't offered on the phone. Each request is allowed once.
 
 ## Next
-Asked for by Chandru on 2026-12-24, researched but not started, waiting for a decision:
-- **The Mac's screen on the Fold**, with a Mac keyboard and trackpad on the lower half when it stands half open, like Nimvo (iPhone only). See the log note of that day.
+Chandru asked on 2026-12-24 for the Mac's screen to be as quick as possible (60 to 120 fps). Next for it: zoom that asks the Mac for a sharper part of the screen, and a direct connection when Tailscale has to use a relay.
 
 Then:
 1. Use the Android app over Tailscale for a few days, with VS Code connected.

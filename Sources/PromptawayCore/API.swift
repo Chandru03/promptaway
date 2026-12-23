@@ -4,10 +4,11 @@ import Foundation
 final class API {
     private unowned let hub: Hub
     private let webFolder: URL
+    private let screen = ScreenShare(), input = InputControl()
     private static let types = ["html": "text/html; charset=utf-8", "css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8",
                                 "png": "image/png", "svg": "image/svg+xml", "webmanifest": "application/manifest+json", "ttf": "font/ttf"]
 
-    init(hub: Hub, webFolder: URL) { self.hub = hub; self.webFolder = webFolder }
+    init(hub: Hub, webFolder: URL) { self.hub = hub; self.webFolder = webFolder; screen.input = input }
 
     func handle(_ request: Request, _ connection: HTTPConnection) {
         guard AccessPolicy.allows(host: request.headers["host"] ?? "") else { return connection.respond(403, json: ["error": "Unknown host"], keepAlive: false) }
@@ -44,6 +45,12 @@ final class API {
             connection.startStream(ping: quiet ? 120 : 15) { [weak hub] in if let key { hub?.removeListener(key) } }
             key = hub.addListener(.init(device: device.id, session: quiet ? nil : request.query["session"], quiet: quiet, send: { [weak connection] in connection?.sendEvent($0) },
                                         close: { [weak connection] in connection?.close() }))
+        case ("GET", "screen", 1):
+            guard ScreenShare.allowed else {
+                ScreenShare.ask()
+                return connection.respond(403, json: ["error": "Allow Promptaway to record your Mac’s screen. On the Mac, open System Settings, then Privacy & Security, then Screen & System Audio Recording, switch on Promptaway, and choose Quit & Reopen."])
+            }
+            screenStream(connection, width: Int(request.query["width"] ?? "") ?? 1600, acks: request.query["acks"] == "1")
         case ("GET", "sessions", 3) where parts[2] == "messages":
             hub.messages(parts[1]) { result in self.reply(connection, result.map { ["items": Hub.object($0)] }) }
         case ("POST", "sessions", 1):
@@ -68,6 +75,57 @@ final class API {
         default:
             connection.respond(404, json: ["error": "Not found"])
         }
+    }
+
+    /// Frames are skipped while the link is slow, and the picture restarts from the next key frame, so it never falls behind.
+    private func screenStream(_ connection: HTTPConnection, width: Int, acks: Bool) {
+        var key: UUID?, waiting = false
+        let queue = hub.queue, screen = screen
+        connection.startBinary { if let key { screen.remove(key) } }
+        // The phone's taps and keys come back on the same connection, one line of JSON each.
+        var pending = Data(), told = false
+        let input = input
+        connection.onInput = { [weak connection] data in
+            pending.append(data)
+            guard pending.count < 1 << 20 else { connection?.close(); return }
+            while let end = pending.firstIndex(of: 10) {
+                let line = pending[pending.startIndex..<end]
+                pending = Data(pending[(end + 1)...])
+                // A confirmation that a frame was shown. Not input, so it needs no permission.
+                if line.count < 64, line.range(of: Data("\"ack\"".utf8)) != nil {
+                    if let key, let row = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any], let c = (row["c"] as? NSNumber)?.uint64Value { screen.ack(key, c) }
+                    continue
+                }
+                if !input.handle(Data(line)), !told {
+                    told = true
+                    connection?.sendBinary(Self.notice("To control your Mac from here, allow Promptaway on the Mac: System Settings, then Privacy & Security, then Accessibility. Then open the screen again."))
+                }
+            }
+        }
+        key = screen.add(width: width, .init(send: { [weak connection] packet, isKey in
+            queue.async {
+                guard let connection, !connection.isClosed else { return }
+                if connection.backlog > 6 {
+                    if isKey || !waiting { screen.needKey() }     // ask again if the key frame itself had to be skipped
+                    waiting = true
+                    return
+                }
+                if waiting && !isKey { return }
+                waiting = false
+                connection.sendBinary(packet)
+            }
+        }, acks: acks))
+    }
+
+    /// A message for the person inside the frame stream: flags 2, then JSON.
+    static func notice(_ text: String) -> Data {
+        let json = (try? JSONSerialization.data(withJSONObject: ["notice": text])) ?? Data()
+        var packet = Data()
+        withUnsafeBytes(of: UInt32(json.count + 13).bigEndian) { packet.append(contentsOf: $0) }
+        packet.append(2)
+        packet.append(Data(count: 12))
+        packet.append(json)
+        return packet
     }
 
     private func prompt(_ body: [String: Any]) -> (String, String)? {

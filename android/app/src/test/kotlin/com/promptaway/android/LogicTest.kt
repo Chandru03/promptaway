@@ -149,4 +149,84 @@ class LogicTest {
         // Can't be answered from here, so there's nothing to wait for.
         assertEquals(false, busy("""{"id":"a","status":"working","promptMode":"blocked"}"""))
     }
+
+    private fun pad(): Pair<Trackpad, MutableList<Input>> { val out = mutableListOf<Input>(); return Trackpad(1f) { out += it } to out }
+
+    @Test fun trackpadTapsClickAndQuickTapsDoubleClick() {
+        val (t, out) = pad()
+        t.down(1, 0f, 0f, 0); t.up(1, 80)
+        t.down(1, 2f, 1f, 200); t.up(1, 260)
+        assertEquals(listOf(Input.click(count = 1), Input.click(count = 2)), out)
+        t.down(1, 0f, 0f, 2000); t.up(1, 2050)
+        assertEquals(Input.click(count = 1), out.last())
+    }
+
+    @Test fun trackpadMovesFasterWhenTheFingerIsFaster() {
+        val (t, out) = pad()
+        t.down(1, 0f, 0f, 0); t.move(1, 10f, 0f, 100); t.move(1, 20f, 0f, 200)
+        val slow = out.last().x
+        t.move(1, 60f, 0f, 210)
+        assertEquals(true, out.last().x / 40 > slow / 10 * 1.5)
+        t.up(1, 300)
+        assertEquals(true, out.none { it.t == "click" })
+    }
+
+    @Test fun twoFingersScrollAndTapToRightClick() {
+        val (t, out) = pad()
+        t.down(1, 0f, 0f, 0); t.down(2, 50f, 0f, 5); t.up(1, 90); t.up(2, 95)
+        assertEquals(listOf(Input.click(right = true)), out)
+        out.clear()
+        t.down(1, 0f, 0f, 1000); t.down(2, 50f, 0f, 1000)
+        for (i in 1..5) { t.move(1, 0f, i * 10f, 1000L + i * 16); t.move(2, 50f, i * 10f, 1000L + i * 16) }
+        t.up(1, 1200); t.up(2, 1200)
+        assertEquals(true, out.isNotEmpty() && out.all { it.t == "scroll" && it.y > 0 })
+    }
+
+    @Test fun threeFingersSwipeUpOpensMissionControlOnce() {
+        val (t, out) = pad()
+        for (id in 1L..3L) t.down(id, id * 30f, 100f, 0)
+        for (step in 1..10) for (id in 1L..3L) t.move(id, id * 30f, 100f - step * 10f, step * 10L)
+        for (id in 1L..3L) t.up(id, 200)
+        assertEquals(listOf(Input.key(126, "ctrl")), out)
+    }
+
+    @Test fun aLongPressHoldsUntilTheNextTap() {
+        val (t, out) = pad()
+        t.down(1, 0f, 0f, 0); t.tick(500)
+        assertEquals(true, t.locked)
+        t.move(1, 30f, 0f, 600); t.up(1, 700)
+        assertEquals(listOf("down", "move"), out.map { it.t })
+        t.down(1, 0f, 0f, 1000); t.move(1, 30f, 0f, 1100); t.up(1, 1200)       // lift and slide again: still held
+        assertEquals(true, t.locked)
+        t.down(1, 0f, 0f, 2000); t.up(1, 2050)
+        assertEquals("up", out.last().t)
+        assertEquals(false, t.locked)
+    }
+
+    @Test fun modifiersLatchLockAndChord() {
+        val out = mutableListOf<Input>()
+        val keys = Keys { out += it }
+        val c = KeyDef("c", 8); val v = KeyDef("v", 9)
+        keys.modDown("cmd"); keys.modUp("cmd", 0)              // tap: next key only
+        keys.press(c); keys.press(v)
+        assertEquals(listOf(Input.key(8, "cmd"), Input.key(9)), out)
+        out.clear()
+        keys.modDown("cmd"); keys.press(c); keys.modUp("cmd", 1000)   // held: a chord, and not latched afterwards
+        keys.press(v)
+        assertEquals(listOf(Input.key(8, "cmd"), Input.key(9)), out)
+        out.clear()
+        keys.modDown("shift"); keys.modUp("shift", 2000); keys.modDown("shift"); keys.modUp("shift", 2200)   // double tap: locked
+        keys.press(c); keys.press(v)
+        assertEquals(listOf(Input.key(8, "shift"), Input.key(9, "shift")), out)
+        keys.modDown("shift"); keys.modUp("shift", 5000)
+        assertEquals(false, keys.isOn("shift"))
+    }
+
+    @Test fun inputIsOneLineOfJson() {
+        val key = JSONObject(Input.key(8, "cmd").json())
+        assertEquals(listOf("key", 8, "cmd"), listOf(key.getString("t"), key.getInt("k"), key.getJSONArray("m").getString(0)))
+        val text = Input("text", s = "வணக்கம்\nok").json()
+        assertEquals(false, text.contains("\n"))
+        assertEquals("வணக்கம்\nok", JSONObject(text).getString("s"))
+    }
 }

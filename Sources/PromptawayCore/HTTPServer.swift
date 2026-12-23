@@ -118,6 +118,8 @@ final class HTTPServer {
 final class HTTPConnection {
     var onClose: (() -> Void)?
     var onRequest: ((Request) -> Void)?
+    /// What the other side sends while a binary stream is open.
+    var onInput: ((Data) -> Void)?
     private var streamClosed: (() -> Void)?
     private let raw: NWConnection, queue: DispatchQueue
     private var buffer = Data(), closed = false, streaming = false, busy = false, waitingSends = 0
@@ -140,7 +142,7 @@ final class HTTPConnection {
     func receive() {
         raw.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, finished, error in
             guard let self, !self.closed else { return }
-            if let data, !self.streaming { self.buffer.append(data); self.process() }
+            if let data { if self.streaming { self.onInput?(data) } else { self.buffer.append(data); self.process() } }
             if finished || error != nil { self.close() } else { self.receive() }
         }
     }
@@ -193,6 +195,20 @@ final class HTTPConnection {
         arm(after: ping, repeating: true) { [weak self] in self?.push(Data("data: {\"type\":\"ping\"}\n\n".utf8)) }
     }
 
+    /// Raw binary frames, for the screen. No pings: frames come often, and TCP keepalive notices a dead link.
+    func startBinary(onClosed: @escaping () -> Void) {
+        guard !closed else { return onClosed() }
+        streaming = true
+        streamClosed = onClosed
+        timer?.cancel(); timer = nil
+        push(head(200, ["Content-Type": "application/octet-stream", "Connection": "keep-alive"]))
+    }
+
+    /// Sends not yet handed to the network. A slow link shows up here first.
+    var backlog: Int { waitingSends }
+    var isClosed: Bool { closed }
+    func sendBinary(_ data: Data) { push(data) }
+
     func sendEvent(_ json: Data) { push(Data("data: ".utf8) + json + Data("\n\n".utf8)) }
 
     private func push(_ data: Data) {
@@ -213,7 +229,7 @@ final class HTTPConnection {
         raw.stateUpdateHandler = nil
         raw.cancel()
         streamClosed?(); streamClosed = nil
-        onRequest = nil
+        onRequest = nil; onInput = nil
         let callback = onClose; onClose = nil
         callback?()
     }

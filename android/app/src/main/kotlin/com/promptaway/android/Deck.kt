@@ -1,0 +1,436 @@
+package com.promptaway.android
+
+import android.view.HapticFeedbackConstants
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+/**
+ * The deck under the Mac's screen. Always dark, whatever the phone's theme, so the screen above it stays the brightest thing.
+ * A key lights lamp-yellow while it's pressed, like a pane of the window in Promptaway's icon, then fades back.
+ */
+object Deck {
+    val top = Color(0xFF141A36)
+    val bottom = Color(0xFF0A0D1E)
+    val key = Color(0xFF1F2649)
+    val keyDim = Color(0xFF181E3C)
+    val edge = Color(0x1AFFFFFF)
+    val ink = Color(0xFFE8EBFA)
+    val soft = Color(0xFF8E97C2)
+    val modOn = Color(0xFF3A4C8C)
+    val onMod = Color(0xFFE2E7FF)
+    val lamp = Color(0xFFFFC247)
+    val onLamp = Color(0xFF3D2A00)
+    val pad = Color(0xFF151B39)
+    val padEdge = Color(0xFF2A3360)
+    val glow = Color(0xFFB6C4FF)
+}
+
+enum class DeckMode { Keys, Trackpad, Type }
+
+@Composable
+fun DeckView(mode: DeckMode, onMode: (DeckMode) -> Unit, send: (Input) -> Unit, trackpad: Trackpad, keys: Keys, stats: ScreenStats,
+             onHide: () -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier) {
+    Column(modifier.background(Brush.verticalGradient(listOf(Deck.top, Deck.bottom))).padding(horizontal = 8.dp).padding(top = 6.dp, bottom = 8.dp)) {
+        Toolbar(mode, onMode, send, stats, onHide, onClose)
+        Spacer(Modifier.height(6.dp))
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            when (mode) {
+                DeckMode.Keys -> Keyboard(keys, Modifier.fillMaxSize())
+                DeckMode.Trackpad -> TrackpadView(trackpad, send, Modifier.fillMaxSize())
+                DeckMode.Type -> TypeBar(send, { onMode(DeckMode.Keys) }, Modifier.fillMaxWidth().align(Alignment.TopCenter))
+            }
+        }
+    }
+}
+
+// Toolbar
+
+@Composable
+private fun Toolbar(mode: DeckMode, onMode: (DeckMode) -> Unit, send: (Input) -> Unit, stats: ScreenStats, onHide: () -> Unit, onClose: () -> Unit) {
+    Row(Modifier.fillMaxWidth().height(44.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+        Row(Modifier.clip(RoundedCornerShape(22.dp)).background(Deck.keyDim).padding(3.dp), Arrangement.spacedBy(2.dp)) {
+            Segment(Glyph.Keyboard, "Keyboard", mode == DeckMode.Keys) { onMode(DeckMode.Keys) }
+            Segment(Glyph.Trackpad, "Trackpad", mode == DeckMode.Trackpad) { onMode(DeckMode.Trackpad) }
+        }
+        Chip("Aa", "Type with this phone’s keyboard", mode == DeckMode.Type) { onMode(if (mode == DeckMode.Type) DeckMode.Keys else DeckMode.Type) }
+        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+            Chip("esc", "Escape") { send(Input.key(53)) }
+            Chip(null, "Spotlight", glyph = Glyph.Search) { send(Input.key(49, "cmd")) }
+            Chip(null, "Mission Control", glyph = Glyph.Mission) { send(Input.key(126, "ctrl")) }
+            Chip("⌘ Tab", "Switch apps") { send(Input.key(48, "cmd")) }
+            Chip("⌘ C", "Copy") { send(Input.key(8, "cmd")) }
+            Chip("⌘ V", "Paste") { send(Input.key(9, "cmd")) }
+            Chip("⌘ Z", "Undo") { send(Input.key(6, "cmd")) }
+            Chip(null, "Lock screen", glyph = Glyph.Lock) { send(Input.key(12, "cmd", "ctrl")) }
+        }
+        if (stats.fps > 0) Text("${stats.fps} fps · ${stats.delay.coerceAtLeast(0)} ms", color = Deck.soft, fontSize = 11.sp, maxLines = 1)
+        Chip(null, "Hide controls", glyph = Glyph.Hide, onClick = onHide)
+        Chip(null, "Close Mac screen", glyph = Glyph.Close, onClick = onClose)
+    }
+}
+
+@Composable
+private fun Segment(glyph: Glyph, name: String, on: Boolean, onClick: () -> Unit) {
+    val view = LocalView.current
+    Box(Modifier.size(46.dp, 38.dp).clip(RoundedCornerShape(19.dp)).background(if (on) Deck.modOn else Color.Transparent)
+        .semantics { contentDescription = name; role = Role.Tab }
+        .pointerInput(onClick) { awaitEachGesture { awaitFirstDown(); if (waitForUpOrCancellation() != null) { view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK); onClick() } } },
+        Alignment.Center) { GlyphIcon(glyph, if (on) Deck.onMod else Deck.soft, 22.dp) }
+}
+
+/** A toolbar button. It lights like a key, so everything on the deck feels the same under a finger. */
+@Composable
+private fun Chip(text: String?, name: String, on: Boolean = false, glyph: Glyph? = null, onClick: () -> Unit) {
+    val view = LocalView.current
+    val light = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val back = lerp(if (on) Deck.modOn else Deck.key, Deck.lamp, light.value)
+    val front = lerp(if (on) Deck.onMod else Deck.ink, Deck.onLamp, light.value)
+    Box(Modifier.height(38.dp).clip(RoundedCornerShape((19 - 8 * light.value).dp)).background(back)
+        .semantics { contentDescription = name; role = Role.Button }
+        .pointerInput(onClick) {
+            awaitEachGesture {
+                awaitFirstDown()
+                scope.launch { light.snapTo(1f) }
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                val up = waitForUpOrCancellation()
+                scope.launch { light.animateTo(0f, tween(300, easing = FastOutSlowInEasing)) }
+                if (up != null) onClick()
+            }
+        }.padding(horizontal = if (text == null) 10.dp else 13.dp), Alignment.Center) {
+        if (glyph != null) GlyphIcon(glyph, front, 20.dp) else Text(text!!, color = front, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+    }
+}
+
+// Keyboard
+
+@Composable
+private fun Keyboard(keys: Keys, modifier: Modifier) = BoxWithConstraints(modifier) {
+    val gap = 5.dp
+    val unit = (maxWidth - gap * 14) / 14.5f
+    // Five full rows and a short one for the function keys, sized to whatever room the deck has.
+    val rowHeight = ((maxHeight - gap * 5) / 5.6f).coerceIn(30.dp, 58.dp)
+    val fnHeight = rowHeight * 0.6f
+    Column(Modifier.fillMaxSize(), Arrangement.spacedBy(gap, Alignment.Bottom)) {
+        Row(Modifier.height(fnHeight), Arrangement.spacedBy(gap)) { MacLayout.function.forEach { KeyCap(it, keys, Modifier.width(unit * it.width + gap * (it.width - 1)).fillMaxHeight()) } }
+        MacLayout.rows.forEach { row ->
+            Row(Modifier.height(rowHeight), Arrangement.spacedBy(gap)) { row.forEach { KeyCap(it, keys, Modifier.width(unit * it.width + gap * (it.width - 1)).fillMaxHeight()) } }
+        }
+        Row(Modifier.height(rowHeight), Arrangement.spacedBy(gap)) {
+            MacLayout.bottom.forEach { KeyCap(it, keys, Modifier.width(unit * it.width + gap * (it.width - 1)).fillMaxHeight()) }
+            KeyCap(MacLayout.left, keys, Modifier.width(unit).fillMaxHeight(0.5f).align(Alignment.Bottom))
+            Column(Modifier.width(unit).fillMaxHeight(), Arrangement.spacedBy(2.dp)) {
+                KeyCap(MacLayout.up, keys, Modifier.fillMaxWidth().weight(1f))
+                KeyCap(MacLayout.down, keys, Modifier.fillMaxWidth().weight(1f))
+            }
+            KeyCap(MacLayout.right, keys, Modifier.width(unit).fillMaxHeight(0.5f).align(Alignment.Bottom))
+        }
+    }
+}
+
+@Composable
+private fun KeyCap(def: KeyDef, keys: Keys, modifier: Modifier) = BoxWithConstraints(modifier) {
+    val narrow = maxWidth < 58.dp
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    val light = remember { Animatable(0f) }
+    val on = (def.mod != null && keys.isOn(def.mod)) || (def.caps && keys.caps)
+    val lockedOn = def.mod != null && def.mod in keys.locked
+    val base = if (on) Deck.modOn else if (def.glyph != null || def.small) Deck.keyDim else Deck.key
+    val back = lerp(base, Deck.lamp, light.value)
+    val front = lerp(if (on) Deck.onMod else Deck.ink, Deck.onLamp, light.value)
+    val shape = RoundedCornerShape((8 - 3 * light.value).dp)
+    val name = when { def.glyph != null -> def.glyph.name; def.label == " " -> "space"; else -> def.label }
+    Box(Modifier.fillMaxSize().clip(shape).background(back).border(1.dp, Brush.verticalGradient(listOf(Deck.edge, Color.Transparent)), shape)
+        .semantics { contentDescription = name; role = Role.Button }
+        .pointerInput(def) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false)
+                scope.launch { light.snapTo(1f) }
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                var repeater: Job? = null
+                when {
+                    def.mod != null -> keys.modDown(def.mod)
+                    def.caps -> keys.toggleCaps()
+                    else -> {
+                        keys.press(def)
+                        // Held down, delete, space and the arrows repeat, as on the Mac.
+                        if (def.repeats) repeater = scope.launch { delay(420); while (isActive) { keys.press(def); delay(45) } }
+                    }
+                }
+                waitForUpOrCancellation()
+                repeater?.cancel()
+                if (def.mod != null) keys.modUp(def.mod, System.currentTimeMillis())
+                scope.launch { light.animateTo(0f, tween(320, easing = FastOutSlowInEasing)) }
+            }
+        }, Alignment.Center) {
+        when {
+            def.glyph != null -> GlyphIcon(def.glyph, front, 18.dp)
+            def.upper != null && !def.label[0].isLetter() -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(def.upper, color = front.copy(alpha = if (keys.shifted) 1f else 0.6f), fontSize = 11.sp, lineHeight = 12.sp)
+                Text(def.label, color = front.copy(alpha = if (keys.shifted) 0.6f else 1f), fontSize = 15.sp, lineHeight = 16.sp)
+            }
+            // On the cover screen the long names shrink rather than get cut.
+            def.small -> Text(if (narrow && def.label == "caps lock") "caps" else def.label, Modifier.align(Alignment.BottomStart).padding(if (narrow) 4.dp else 7.dp, 5.dp),
+                color = front, fontSize = if (narrow) 9.sp else 11.sp, maxLines = 1, softWrap = false)
+            def.label == " " -> Unit
+            else -> Text(if (keys.shifted && def.label[0].isLetter()) def.label.uppercase() else def.label, color = front,
+                fontSize = if (def.mod != null) 17.sp else 18.sp, textAlign = TextAlign.Center)
+        }
+        if (lockedOn || (def.caps && keys.caps)) Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(5.dp).clip(CircleShape).background(Deck.lamp))
+    }
+}
+
+// Trackpad
+
+@Composable
+private fun TrackpadView(trackpad: Trackpad, send: (Input) -> Unit, modifier: Modifier) {
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    val touches = remember { mutableStateListOf<Offset>() }
+    var locked by remember { mutableStateOf(trackpad.locked) }
+    var glide by remember { mutableStateOf<Job?>(null) }
+    LaunchedEffect(trackpad) {
+        trackpad.onFeel = {
+            view.performHapticFeedback(when (it) { Trackpad.Feel.Tap -> HapticFeedbackConstants.CLOCK_TICK; Trackpad.Feel.Hold -> HapticFeedbackConstants.LONG_PRESS; Trackpad.Feel.Swipe -> HapticFeedbackConstants.CONFIRM })
+            locked = trackpad.locked
+        }
+        // After a quick two-finger scroll the page glides on and slows, as on a Mac.
+        trackpad.onFling = { vx, vy ->
+            glide?.cancel()
+            glide = scope.launch {
+                var x = vx; var y = vy
+                while (isActive && (kotlin.math.abs(x) + kotlin.math.abs(y)) > 0.03) { send(Input("scroll", x * 16, y * 16)); x *= 0.92; y *= 0.92; delay(16) }
+            }
+        }
+    }
+    Row(modifier, Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(22.dp)).background(Deck.pad).border(1.dp, Deck.padEdge, RoundedCornerShape(22.dp))
+            .semantics { contentDescription = "Trackpad" }
+            .pointerInput(trackpad) {
+                awaitEachGesture {
+                    val first = awaitFirstDown(requireUnconsumed = false)
+                    glide?.cancel()
+                    val ticker = scope.launch { while (isActive) { delay(50); trackpad.tick(android.os.SystemClock.uptimeMillis()); locked = trackpad.locked } }
+                    trackpad.down(first.id.value, first.position.x, first.position.y, first.uptimeMillis)
+                    touches.clear(); touches.add(first.position)
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            for (change in event.changes) {
+                                when {
+                                    change.pressed && !change.previousPressed -> trackpad.down(change.id.value, change.position.x, change.position.y, change.uptimeMillis)
+                                    change.pressed -> trackpad.move(change.id.value, change.position.x, change.position.y, change.uptimeMillis)
+                                    change.previousPressed -> trackpad.up(change.id.value, change.uptimeMillis)
+                                }
+                                change.consume()
+                            }
+                            touches.clear(); event.changes.filter { it.pressed }.forEach { touches.add(it.position) }
+                            if (event.changes.none { it.pressed }) break
+                        }
+                    } finally { ticker.cancel(); touches.clear(); locked = trackpad.locked }
+                }
+            }) {
+            // A soft light under each finger, drawn only while touching.
+            Canvas(Modifier.fillMaxSize()) {
+                touches.forEach { at ->
+                    drawCircle(Brush.radialGradient(listOf(Deck.glow.copy(alpha = 0.32f), Color.Transparent), at, 70.dp.toPx()), 70.dp.toPx(), at)
+                }
+            }
+            if (touches.isEmpty() && !locked) Text("Two fingers scroll · tap with two to right-click · three fingers swipe", Modifier.align(Alignment.BottomCenter).padding(10.dp),
+                color = Deck.soft.copy(alpha = 0.55f), fontSize = 11.sp, textAlign = TextAlign.Center)
+            if (locked) Text("Holding. Tap to let go", Modifier.align(Alignment.TopCenter).padding(10.dp).clip(RoundedCornerShape(14.dp)).background(Deck.lamp).padding(12.dp, 6.dp),
+                color = Deck.onLamp, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        }
+        ScrollRail(send, Modifier.width(38.dp).fillMaxHeight())
+    }
+}
+
+/** A slim strip at the edge for scrolling with one thumb. Its ridges move with the finger. */
+@Composable
+private fun ScrollRail(send: (Input) -> Unit, modifier: Modifier) {
+    var shift by remember { mutableStateOf(0f) }
+    var touching by remember { mutableStateOf(false) }
+    val density = LocalDensity.current.density
+    Box(modifier.clip(RoundedCornerShape(19.dp)).background(if (touching) Deck.key else Deck.pad).border(1.dp, Deck.padEdge, RoundedCornerShape(19.dp))
+        .semantics { contentDescription = "Scroll" }
+        .pointerInput(Unit) {
+            awaitEachGesture {
+                var last = awaitFirstDown().position
+                touching = true
+                while (true) {
+                    val change = awaitPointerEvent().changes.firstOrNull() ?: break
+                    if (!change.pressed) break
+                    val dy = change.position.y - last.y
+                    last = change.position
+                    shift += dy
+                    send(Input("scroll", 0.0, dy / density * 3.0))
+                    change.consume()
+                }
+                touching = false
+            }
+        }) {
+        Canvas(Modifier.fillMaxSize().padding(vertical = 14.dp)) {
+            val step = 9.dp.toPx()
+            val offset = ((shift % step) + step) % step
+            var y = offset
+            while (y < size.height) {
+                val fade = 1f - kotlin.math.abs(y / size.height - 0.5f) * 1.6f
+                drawLine(Deck.soft.copy(alpha = 0.35f * fade.coerceIn(0f, 1f)), Offset(size.width * 0.3f, y), Offset(size.width * 0.7f, y), 1.5.dp.toPx(), StrokeCap.Round)
+                y += step
+            }
+        }
+    }
+}
+
+// Typing with the phone's own keyboard: any language, suggestions and voice typing.
+
+@Composable
+private fun TypeBar(send: (Input) -> Unit, onDone: () -> Unit, modifier: Modifier) {
+    var text by remember { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    fun type(enter: Boolean) {
+        if (text.isNotEmpty()) send(Input("text", s = text))
+        if (enter) send(Input.key(36))
+        text = ""
+    }
+    Column(modifier, Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+            Box(Modifier.weight(1f).clip(RoundedCornerShape(22.dp)).background(Deck.key).padding(18.dp, 13.dp)) {
+                if (text.isEmpty()) Text("Type here, then send it to the Mac", color = Deck.soft, fontSize = 16.sp)
+                BasicTextField(text, { text = it }, Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "Text for the Mac" },
+                    textStyle = TextStyle(color = Deck.ink, fontSize = 16.sp, fontFamily = Sans), cursorBrush = SolidColor(Deck.lamp), maxLines = 4,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send), keyboardActions = KeyboardActions(onSend = { type(false) }))
+            }
+            Chip("Type", "Type it on the Mac") { type(false) }
+            Chip("↵", "Type it and press Return") { type(true) }
+        }
+        Text("Uses this phone’s keyboard, so other languages, suggestions and voice typing work. Nothing is sent until you tap Type.",
+            Modifier.padding(horizontal = 8.dp), color = Deck.soft, fontSize = 12.sp)
+        Row(Modifier.padding(horizontal = 4.dp), Arrangement.spacedBy(6.dp)) {
+            Chip("delete", "Delete") { send(Input.key(51)) }
+            Chip("tab", "Tab") { send(Input.key(48)) }
+            Chip("Mac keys", "Back to the Mac keyboard", onClick = onDone)
+        }
+    }
+}
+
+// Glyphs, drawn rather than loaded, so they share one stroke and cost nothing to keep.
+
+@Composable
+fun GlyphIcon(glyph: Glyph, color: Color, size: Dp, modifier: Modifier = Modifier) = Canvas(modifier.size(size)) { draw(glyph, color) }
+
+private fun DrawScope.draw(glyph: Glyph, color: Color) {
+    val u = size.minDimension / 24f
+    val line = Stroke(1.8f * u, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    fun p(x: Float, y: Float) = Offset(x * u, y * u)
+    fun path(vararg points: Pair<Float, Float>, close: Boolean = false) = Path().apply {
+        points.forEachIndexed { i, (x, y) -> if (i == 0) moveTo(x * u, y * u) else lineTo(x * u, y * u) }
+        if (close) close()
+    }
+    fun rect(x: Float, y: Float, w: Float, h: Float, r: Float, fill: Boolean = false) =
+        if (fill) drawRoundRect(color, p(x, y), Size(w * u, h * u), CornerRadius(r * u)) else drawRoundRect(color, p(x, y), Size(w * u, h * u), CornerRadius(r * u), style = line)
+    fun sun(rays: Float) {
+        drawCircle(color, 3.6f * u, p(12f, 12f), style = line)
+        for (i in 0 until 8) {
+            val a = Math.toRadians(i * 45.0)
+            val c = kotlin.math.cos(a).toFloat(); val s = kotlin.math.sin(a).toFloat()
+            drawLine(color, p(12 + c * 6.6f, 12 + s * 6.6f), p(12 + c * (6.6f + rays), 12 + s * (6.6f + rays)), line.width, StrokeCap.Round)
+        }
+    }
+    fun speaker() = drawPath(path(4f to 9.5f, 7.5f to 9.5f, 12f to 5.5f, 12f to 18.5f, 7.5f to 14.5f, 4f to 14.5f, close = true), color, style = line)
+    when (glyph) {
+        Glyph.Keyboard -> { rect(2.5f, 6f, 19f, 12f, 3f); for (x in listOf(6.5f, 10f, 13.5f, 17f)) drawCircle(color, 0.9f * u, p(x, 10f)); drawLine(color, p(8f, 14.2f), p(16f, 14.2f), line.width, StrokeCap.Round) }
+        Glyph.Trackpad -> { rect(3f, 5f, 18f, 14f, 3.5f); drawLine(color, p(3.5f, 15f), p(20.5f, 15f), line.width * 0.8f, StrokeCap.Round); drawLine(color, p(12f, 15f), p(12f, 18.5f), line.width * 0.8f, StrokeCap.Round) }
+        Glyph.Search -> { drawCircle(color, 5.6f * u, p(10.5f, 10.5f), style = line); drawLine(color, p(14.7f, 14.7f), p(19.5f, 19.5f), line.width, StrokeCap.Round) }
+        Glyph.Mission -> { rect(3f, 4.5f, 8f, 6f, 1.6f); rect(13f, 4.5f, 8f, 6f, 1.6f); rect(3f, 13.5f, 18f, 6f, 1.6f) }
+        Glyph.Apps -> { for (x in listOf(5f, 12f, 19f)) for (y in listOf(5f, 12f, 19f)) drawCircle(color, 1.6f * u, p(x, y)) }
+        Glyph.BrightDown -> sun(1.4f)
+        Glyph.BrightUp -> sun(3f)
+        Glyph.Previous -> { drawPath(path(12f to 7f, 6f to 12f, 12f to 17f, close = true), color); drawPath(path(19f to 7f, 13f to 12f, 19f to 17f, close = true), color) }
+        Glyph.Next -> { drawPath(path(5f to 7f, 11f to 12f, 5f to 17f, close = true), color); drawPath(path(12f to 7f, 18f to 12f, 12f to 17f, close = true), color) }
+        Glyph.Play -> { drawPath(path(5f to 6.5f, 12f to 12f, 5f to 17.5f, close = true), color); rect(14f, 7f, 2.2f, 10f, 1f, fill = true); rect(18f, 7f, 2.2f, 10f, 1f, fill = true) }
+        Glyph.Mute -> { speaker(); drawLine(color, p(15f, 9.5f), p(20f, 14.5f), line.width, StrokeCap.Round); drawLine(color, p(20f, 9.5f), p(15f, 14.5f), line.width, StrokeCap.Round) }
+        Glyph.VolumeDown -> { speaker(); drawArc(color, -50f, 100f, false, p(11f, 8.5f), Size(6f * u, 7f * u), style = line) }
+        Glyph.VolumeUp -> { speaker(); drawArc(color, -50f, 100f, false, p(11f, 8.5f), Size(6f * u, 7f * u), style = line); drawArc(color, -55f, 110f, false, p(11f, 5.5f), Size(10f * u, 13f * u), style = line) }
+        Glyph.Hide -> drawPath(path(6f to 9.5f, 12f to 15.5f, 18f to 9.5f), color, style = line)
+        Glyph.Show -> drawPath(path(6f to 14.5f, 12f to 8.5f, 18f to 14.5f), color, style = line)
+        Glyph.Close -> { drawLine(color, p(7f, 7f), p(17f, 17f), line.width, StrokeCap.Round); drawLine(color, p(17f, 7f), p(7f, 17f), line.width, StrokeCap.Round) }
+        Glyph.Fit -> { drawPath(path(4f to 9f, 4f to 4f, 9f to 4f), color, style = line); drawPath(path(15f to 4f, 20f to 4f, 20f to 9f), color, style = line)
+            drawPath(path(20f to 15f, 20f to 20f, 15f to 20f), color, style = line); drawPath(path(9f to 20f, 4f to 20f, 4f to 15f), color, style = line) }
+        Glyph.Lock -> { rect(5f, 10.5f, 14f, 10f, 2.5f); drawArc(color, 180f, 180f, false, p(8f, 4f), Size(8f * u, 10f * u), style = line); drawCircle(color, 1.3f * u, p(12f, 15.5f)) }
+    }
+}

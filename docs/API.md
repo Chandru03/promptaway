@@ -19,6 +19,7 @@ The Mac's QR code holds `http://<address>:4587/pair#pair=<code>`. A code works o
 | `GET /api/state` | | The state object below |
 | `GET /api/events?session=<id>` | | Server-sent events. `session` is optional. |
 | `GET /api/events?quiet=1` | | For a phone whose app is closed. See Events. |
+| `GET /api/screen?width=<px>&acks=1` | | The Mac's screen as H.264, with taps and keys sent back on the same connection. See below. |
 | `GET /api/sessions/<id>/messages` | | `{"items": [...]}`, the most recent 80 |
 | `POST /api/sessions` | `{"id", "folder", "text"}` | `{"session"}`. `folder` must be a `path` from the state. |
 | `POST /api/sessions/<id>/prompt` | `{"id", "text", "copy"?}` | `{"session"}`. `409` if `promptMode` is `copy` and `copy` isn't `true`. With it, the prompt starts a copy and the **new id** is returned. While Claude works, the prompt joins `queue` instead. |
@@ -57,6 +58,11 @@ Each event is JSON with a `type`:
 With `quiet=1` only `state` comes, and only when an agent starts, stops or needs someone. Closed sessions, times, paths, prompt texts and the text of requests are left out, so use it for notifications and never to show a request. The ping comes every 2 minutes: reconnect after 150 quiet seconds. It causes no extra work on the Mac.
 
 Open the event stream first and load messages after its first event. That way nothing is missed.
+
+## The Mac's screen
+`GET /api/screen` needs the person's permission on the Mac: Screen Recording to see, Accessibility to control. Without it the answer is `403` with what to do, or a notice in the stream. Use a plain socket: the phone keeps writing after the answer starts.
+- **Down:** frames, each a 4-byte length, 1 byte flags (1 key frame, 2 notice as JSON), 8-byte capture time in ms, 2-byte width and height, then H.264 in Annex B. Key frames carry SPS and PPS. Big-endian.
+- **Up:** one line of JSON per action, as described in `Sources/PromptawayCore/InputControl.swift`. With `acks=1`, send `{"t":"ack","c":<capture time>}` for each frame shown, and the Mac sends a new frame only while few are on their way.
 
 ## Messages
 `id`, `kind` (`user`, `assistant`, `tool`, `result`, `note`), `text`, `tool`, `toolId`, `failed`, `time`. A `result` belongs to the `tool` with the same `toolId`.

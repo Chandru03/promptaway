@@ -142,6 +142,16 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         loading = false
     }
 
+    // The Mac's screen
+
+    var screenOpen by mutableStateOf(false)
+
+    /** Asks for about the width of this screen, so text stays sharp. */
+    fun screenLink(): ScreenLink? {
+        val width = getApplication<Application>().resources.displayMetrics.run { maxOf(widthPixels, heightPixels) }.coerceIn(1280, 2560)
+        return api?.screenLink(width)
+    }
+
     // Navigation
 
     fun open(id: String?) {

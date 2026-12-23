@@ -41,6 +41,13 @@ Facts that took effort to learn. Checked on 2026-12-23 with Claude Code 2.1.312 
 - An emulator without a PIN has no lock screen, so waking it returns straight to the app.
 - Some Wi-Fi networks stop devices reaching each other. Tailscale still works there, for the app and for `adb connect`.
 
+## The Mac's screen
+- ScreenCaptureKit sends frames only when the screen changes, at most as often as the display refreshes. A MacBook Air's display is 60 Hz, so 120 fps would need a ProMotion Mac.
+- Tailscale used a relay (DERP, Amsterdam, about 65 ms there and back) between the Fold and the Mac on the same office Wi-Fi, which looked like it kept devices apart. The Mac's own network allowed UDP with simple mapping, so elsewhere a direct connection is likely.
+- Before the 60 fps changes, the picture ran at about 28 fps, typically about 45 ms behind with the Fold's clock corrected, and the slowest tenth over 200 ms.
+- In a synchronous decode loop a frame can wait for the next one to arrive before it's shown. MediaCodec's callbacks show each one at once.
+- Android shows "Viewing full screen" the first time an app hides the system bars, and it takes focus until dismissed.
+
 ## Policy (Anthropic's legal and compliance page)
 - People may sign in to the unmodified binary with their own subscription. Third-party apps may not offer Claude login or handle credentials.
 - The docs don't clearly cover an app like this. Ask in writing before a public release.

@@ -4,6 +4,8 @@ Newest first. Edit an entry if it changes, and say why.
 
 | Decision | Why |
 |---|---|
+| The Mac's screen comes as H.264 on one plain socket, and taps and keys go back on it | One connection, so input never waits behind another request. TCP over Tailscale. The phone confirms each frame shown, and the Mac sends a new one only while few are on their way, so latency stays near the round trip instead of growing in queues. |
+| The deck under the Mac's screen is always dark, with keys that light lamp-yellow when pressed | Chandru asked for Nimvo-like controls that look amazing. The lit key echoes the icon's window panes. |
 | Google Sans everywhere, with a fixed-width font for code | Chandru asked for it. It's under the Open Font License. `scripts/make-font.py` trims it from 5 MB to 318 KB (Latin, Greek, Cyrillic, Vietnamese), and other scripts use the system font. The trimmed file is named "Promptaway Sans" inside, because Google Sans is a trademark and this is a modified version. |
 | Android stays connected in the background only while Claude is working or waiting for an answer | Chandru wants a notification when Claude asks something, and low battery use. A foreground service (`Watch.kt`) starts when the app is left and ends 20 s after the last agent is done. Work started at the Mac while the app is closed won't notify. |
 | Notifications never contain the question or command, and have no Allow button | Android shows contents on a locked screen unless the owner turned that off, and an app can't force it. Approvals must show the full request, which a notification can't. |

@@ -1,0 +1,166 @@
+import AppKit
+import ApplicationServices
+import CoreGraphics
+import IOKit.pwr_mgt
+
+/// Turns what a phone sends into the Mac's own pointer and key events. macOS lets these through only after
+/// the person allowed Promptaway under Privacy & Security, then Accessibility.
+///
+/// Each message is one line of JSON with a `t`:
+/// `move` (x, y: points to move by), `to` (x, y: 0 to 1 across the main display), `down` and `up` (b: 0 left, 1 right),
+/// `click` (b, n: 1 to 3), `scroll` (x, y: pixels), `key` (k: Mac key code, m: ["cmd", "shift", "opt", "ctrl"]),
+/// `text` (s), `media` (k: volumeUp, volumeDown, mute, brightnessUp, brightnessDown, play, next, previous).
+final class InputControl: @unchecked Sendable {
+    /// Set by tests: nothing reaches the real Mac, and every message is written to standard output instead.
+    static let testing = ProcessInfo.processInfo.environment["PROMPTAWAY_SCREEN_TEST"] == "1"
+
+    private let source = CGEventSource(stateID: .hidSystemState)
+    private let queue = DispatchQueue(label: "promptaway.input", qos: .userInteractive)
+    private var held: CGMouseButton?
+    private var rest = CGPoint.zero          // scrolling in parts of a pixel adds up
+    private var asked = false
+    private var activity: IOPMAssertionID = 0
+    /// Where the pointer is in the test picture, 0 to 1.
+    private(set) var testPointer = CGPoint(x: 0.5, y: 0.5)
+
+    static var allowed: Bool { testing || AXIsProcessTrusted() }
+
+    /// Shows macOS's own question on the Mac, once per run of the app.
+    func ask() {
+        guard !asked else { return }
+        asked = true
+        DispatchQueue.main.async { _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary) }
+    }
+
+    /// Returns false when Accessibility isn't allowed, so the phone can say so.
+    func handle(_ line: Data) -> Bool {
+        guard Self.allowed else { ask(); return false }
+        guard let row = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any], let kind = row["t"] as? String else { return true }
+        queue.async { [self] in
+            if Self.testing { return test(kind, row, line) }
+            // Someone is using the Mac, so the display stays on.
+            IOPMAssertionDeclareUserActivity("Promptaway remote control" as CFString, kIOPMUserActiveLocal, &activity)
+            apply(kind, row)
+        }
+        return true
+    }
+
+    private func number(_ row: [String: Any], _ key: String) -> Double { (row[key] as? NSNumber)?.doubleValue ?? 0 }
+    private func button(_ row: [String: Any]) -> CGMouseButton { (row["b"] as? Int) == 1 ? .right : .left }
+
+    private func apply(_ kind: String, _ row: [String: Any]) {
+        let bounds = CGDisplayBounds(CGMainDisplayID())
+        let at = CGEvent(source: nil)?.location ?? CGPoint(x: bounds.midX, y: bounds.midY)
+        switch kind {
+        case "move":
+            let to = CGPoint(x: min(max(at.x + number(row, "x"), bounds.minX), bounds.maxX - 1), y: min(max(at.y + number(row, "y"), bounds.minY), bounds.maxY - 1))
+            mouse(held == .right ? .rightMouseDragged : held == .left ? .leftMouseDragged : .mouseMoved, to, held ?? .left)
+        case "to":
+            let to = CGPoint(x: bounds.minX + min(max(number(row, "x"), 0), 1) * (bounds.width - 1), y: bounds.minY + min(max(number(row, "y"), 0), 1) * (bounds.height - 1))
+            mouse(held == .right ? .rightMouseDragged : held == .left ? .leftMouseDragged : .mouseMoved, to, held ?? .left)
+        case "down":
+            let b = button(row); held = b
+            mouse(b == .right ? .rightMouseDown : .leftMouseDown, at, b)
+        case "up":
+            let b = held ?? button(row); held = nil
+            mouse(b == .right ? .rightMouseUp : .leftMouseUp, at, b)
+        case "click":
+            let b = button(row), count = min(max((row["n"] as? Int) ?? 1, 1), 3)
+            for n in 1...count {
+                mouse(b == .right ? .rightMouseDown : .leftMouseDown, at, b, clicks: Int64(n))
+                mouse(b == .right ? .rightMouseUp : .leftMouseUp, at, b, clicks: Int64(n))
+            }
+        case "scroll":
+            rest.x += number(row, "x"); rest.y += number(row, "y")
+            let x = rest.x.rounded(.towardZero), y = rest.y.rounded(.towardZero)
+            rest.x -= x; rest.y -= y
+            if x != 0 || y != 0 {
+                CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: Int32(y), wheel2: Int32(x), wheel3: 0)?.post(tap: .cghidEventTap)
+            }
+        case "key":
+            guard let code = row["k"] as? Int, (0...127).contains(code) else { return }
+            key(CGKeyCode(code), (row["m"] as? [String]) ?? [])
+        case "text":
+            guard let text = row["s"] as? String, text.count <= 10_000 else { return }
+            type(text)
+        case "media":
+            guard let name = row["k"] as? String, let code = Self.media[name] else { return }
+            media(code)
+        default: break
+        }
+    }
+
+    private func mouse(_ type: CGEventType, _ at: CGPoint, _ button: CGMouseButton, clicks: Int64 = 1) {
+        guard let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: at, mouseButton: button) else { return }
+        event.setIntegerValueField(.mouseEventClickState, value: clicks)
+        event.post(tap: .cghidEventTap)
+    }
+
+    static let modifiers: [String: (code: CGKeyCode, flag: CGEventFlags)] = [
+        "cmd": (55, .maskCommand), "shift": (56, .maskShift), "opt": (58, .maskAlternate), "ctrl": (59, .maskControl),
+    ]
+
+    /// Modifiers are pressed as real keys around the key, because some system shortcuts ignore flags alone.
+    private func key(_ code: CGKeyCode, _ names: [String]) {
+        let mods = names.compactMap { Self.modifiers[$0] }
+        var flags = CGEventFlags()
+        for mod in mods {
+            flags.insert(mod.flag)
+            post(mod.code, down: true, flags)
+        }
+        if ![55, 56, 58, 59].contains(code) {
+            post(code, down: true, flags)
+            post(code, down: false, flags)
+        }
+        for mod in mods.reversed() {
+            flags.remove(mod.flag)
+            post(mod.code, down: false, flags)
+        }
+    }
+
+    private func post(_ code: CGKeyCode, down: Bool, _ flags: CGEventFlags) {
+        guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else { return }
+        event.flags = flags
+        event.post(tap: .cghidEventTap)
+    }
+
+    /// Any text in any script, as if typed. New lines press Return.
+    private func type(_ text: String) {
+        for (index, line) in text.components(separatedBy: "\n").enumerated() {
+            if index > 0 { key(36, []) }
+            let units = Array(line.utf16)
+            var start = 0
+            while start < units.count {
+                var end = min(start + 16, units.count)
+                if end < units.count, UTF16.isLeadSurrogate(units[end - 1]) { end -= 1 }     // never split a character
+                let part = Array(units[start..<end])
+                for down in [true, false] {
+                    guard let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down) else { continue }
+                    event.keyboardSetUnicodeString(stringLength: part.count, unicodeString: part)
+                    event.post(tap: .cghidEventTap)
+                }
+                start = end
+            }
+        }
+    }
+
+    static let media: [String: Int] = ["volumeUp": 0, "volumeDown": 1, "brightnessUp": 2, "brightnessDown": 3, "mute": 7, "play": 16, "next": 17, "previous": 18]
+
+    /// The keys above the numbers on a Mac keyboard aren't ordinary keys, and arrive as system events.
+    private func media(_ code: Int) {
+        for down in [true, false] {
+            let state = down ? 0xa00 : 0xb00
+            NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(state)), timestamp: 0,
+                               windowNumber: 0, context: nil, subtype: 8, data1: (code << 16) | state, data2: -1)?.cgEvent?.post(tap: .cghidEventTap)
+        }
+    }
+
+    private func test(_ kind: String, _ row: [String: Any], _ line: Data) {
+        switch kind {
+        case "move": testPointer = CGPoint(x: min(max(testPointer.x + number(row, "x") / 1470, 0), 1), y: min(max(testPointer.y + number(row, "y") / 956, 0), 1))
+        case "to": testPointer = CGPoint(x: number(row, "x"), y: number(row, "y"))
+        default: break
+        }
+        FileHandle.standardOutput.write(Data("input ".utf8) + line + Data("\n".utf8))
+    }
+}

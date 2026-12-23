@@ -25,3 +25,10 @@ What we checked for building it: the Fold has low-latency hardware decoders for 
 
 ## Next
 See STATUS.md.
+
+## Later the same night: the Mac's screen, then control
+- An agent fixed the "Claude Code stopped unexpectedly" banner after moving a session: SIGINT instead of SIGTERM, tested on a throwaway VS Code.
+- Chandru tried the view-only screen on the Fold, then asked for a keyboard and trackpad like Nimvo's, "it has to look amazing", and then for 60 to 120 fps with the lowest latency.
+- Built: `InputControl.swift` (pointer, keys, text, media keys), the deck on Android (`Deck.kt`, `Remote.kt`, `Screen.kt`), frame pacing by confirmations, the low-latency decoder, and the fastest refresh rate on the Fold.
+- Nimvo's longer videos are on Vimeo, which refused automated downloads. Its demo clips, captions and guides were enough.
+- Tested on the emulator with `PROMPTAWAY_SCREEN_TEST=1`, where the Mac draws a made-up screen and only logs input.

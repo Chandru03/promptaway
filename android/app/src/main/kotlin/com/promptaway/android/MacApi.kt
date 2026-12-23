@@ -31,6 +31,9 @@ class MacApi(private val host: String, private val port: Int, private val token:
         token?.let { setRequestProperty("Authorization", "Bearer $it") }
     }
 
+    /** The Mac's screen, with taps and keys going back the other way. See ScreenShare.swift on the Mac for the format. */
+    fun screenLink(width: Int) = ScreenLink(host, port, token.orEmpty(), width)
+
     suspend fun get(path: String) = call(path, null)
     suspend fun post(path: String, body: JSONObject) = call(path, body)
 
