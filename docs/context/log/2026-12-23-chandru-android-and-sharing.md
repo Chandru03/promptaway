@@ -22,5 +22,10 @@
 - Earlier notes named the wrong VPN. It was ExpressVPN.
 - The emulator overloaded the Mac after it slept. Stop it when a test ends.
 
+## First real use
+- After pressing Connect, every session still offered a copy, because all of them had started earlier. Reloading the VS Code window fixed it. The app should make that step clearer.
+- After a reload, a session starts again only when its tab is opened, so the others were missing from the phone.
+- Chandru's worry: nobody can reload windows while the Mac is at the office. It's needed only once, but closed sessions can't be reached from the phone yet.
+
 ## Next
 See STATUS.md.
