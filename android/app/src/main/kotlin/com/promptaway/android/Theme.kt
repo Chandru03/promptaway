@@ -80,9 +80,10 @@ private val Night = Palette(
 val LocalPalette = staticCompositionLocalOf { Day }
 val palette: Palette @Composable get() = LocalPalette.current
 
+/** Google Sans, trimmed by scripts/make-font.py. Scripts it leaves out use the phone's own font. */
 @OptIn(ExperimentalTextApi::class)
-private fun heading(weight: FontWeight) = Font(R.font.heading, weight, variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight)))
-val Heading = FontFamily(heading(FontWeight.SemiBold), heading(FontWeight.Bold))
+private fun sans(weight: FontWeight) = Font(R.font.google_sans, weight, variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight)))
+val Sans = FontFamily(sans(FontWeight.Normal), sans(FontWeight.Medium), sans(FontWeight.SemiBold), sans(FontWeight.Bold))
 
 fun <T> bouncy() = spring<T>(dampingRatio = 0.62f, stiffness = Spring.StiffnessMediumLow)
 
@@ -98,14 +99,17 @@ fun PromptawayTheme(content: @Composable () -> Unit) {
         outline = p.soft, outlineVariant = p.line, error = p.bad, errorContainer = p.badTint, onErrorContainer = p.bad, inverseSurface = p.ink, inverseOnSurface = p.surface,
     )
     val type = Typography().run {
+        fun TextStyle.sans() = copy(fontFamily = Sans, letterSpacing = 0.sp)
         copy(
-            headlineLarge = headlineLarge.copy(fontFamily = Heading, fontWeight = FontWeight.Bold, fontSize = 30.sp, lineHeight = 36.sp),
-            headlineSmall = headlineSmall.copy(fontFamily = Heading, fontWeight = FontWeight.Bold, fontSize = 23.sp, lineHeight = 28.sp),
-            titleMedium = titleMedium.copy(fontFamily = Heading, fontWeight = FontWeight.SemiBold, fontSize = 16.sp),
-            bodyLarge = bodyLarge.copy(letterSpacing = 0.1.sp),
-            bodyMedium = bodyMedium.copy(letterSpacing = 0.1.sp),
-            bodySmall = bodySmall.copy(letterSpacing = 0.1.sp),
-            titleSmall = titleSmall.copy(fontFamily = Heading, fontWeight = FontWeight.SemiBold, fontSize = 14.sp),
+            displayLarge = displayLarge.sans(), displayMedium = displayMedium.sans(), displaySmall = displaySmall.sans(),
+            headlineLarge = headlineLarge.sans().copy(fontWeight = FontWeight.Bold, fontSize = 32.sp, lineHeight = 38.sp),
+            headlineMedium = headlineMedium.sans(),
+            headlineSmall = headlineSmall.sans().copy(fontWeight = FontWeight.Bold, fontSize = 24.sp, lineHeight = 30.sp),
+            titleLarge = titleLarge.sans(),
+            titleMedium = titleMedium.sans().copy(fontWeight = FontWeight.SemiBold, fontSize = 17.sp),
+            titleSmall = titleSmall.sans().copy(fontWeight = FontWeight.SemiBold, fontSize = 15.sp),
+            bodyLarge = bodyLarge.sans(), bodyMedium = bodyMedium.sans(), bodySmall = bodySmall.sans(),
+            labelLarge = labelLarge.sans(), labelMedium = labelMedium.sans(), labelSmall = labelSmall.sans(),
         )
     }
     CompositionLocalProvider(LocalPalette provides p) {

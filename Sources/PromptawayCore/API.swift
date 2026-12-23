@@ -5,7 +5,7 @@ final class API {
     private unowned let hub: Hub
     private let webFolder: URL
     private static let types = ["html": "text/html; charset=utf-8", "css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8",
-                                "png": "image/png", "svg": "image/svg+xml", "webmanifest": "application/manifest+json"]
+                                "png": "image/png", "svg": "image/svg+xml", "webmanifest": "application/manifest+json", "ttf": "font/ttf"]
 
     init(hub: Hub, webFolder: URL) { self.hub = hub; self.webFolder = webFolder }
 
@@ -87,6 +87,6 @@ final class API {
               let data = try? Data(contentsOf: webFolder.appendingPathComponent(name)) else {
             return connection.respond(404, json: ["error": "Not found"])
         }
-        connection.respond(200, body: data, type: type, headers: ["Cache-Control": "no-cache"])
+        connection.respond(200, body: data, type: type, headers: ["Cache-Control": type == "font/ttf" ? "max-age=2592000" : "no-cache"])
     }
 }

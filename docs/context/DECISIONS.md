@@ -4,6 +4,7 @@ Newest first. Edit an entry if it changes, and say why.
 
 | Decision | Why |
 |---|---|
+| Google Sans everywhere, with a fixed-width font for code | Chandru asked for it. It's under the Open Font License. `scripts/make-font.py` trims it from 5 MB to 318 KB (Latin, Greek, Cyrillic, Vietnamese), and other scripts use the system font. The trimmed file is named "Promptaway Sans" inside, because Google Sans is a trademark and this is a modified version. |
 | Share VS Code's own session through a bridge (`claudeCode.claudeProcessWrapper`) | Chandru tested copies and rejected them: phone and Mac must always be in step. VS Code's documented setting starts Claude Code through our small bridge, so both sides use one process. Replaces "continue in a copy". |
 | A copy is made only when the person asks for one | Still the only choice for sessions that aren't connected, such as ones in a terminal. Two processes writing one conversation can lose messages. |
 | Connecting VS Code is a button, never automatic | It changes a file that belongs to the user, and Claude Code can't read open tabs or terminal output while it's on. |

@@ -137,6 +137,7 @@ struct Popover: View {
                 Button("Quit") { NSApp.terminate(nil) }.buttonStyle(.plain).font(.label).foregroundStyle(Theme.soft).frame(minHeight: 34)
             }
         }
+        .font(.text)
         .padding(16).frame(width: 340)
         .background(Theme.surface)
         .animation(still ? nil : Theme.spring, value: model.approvals)
@@ -189,6 +190,7 @@ struct MainWindow: View {
             }
             .padding(.top, 24).padding(.horizontal, 26)
         }
+        .font(.text)
         .frame(width: 860, height: 560)
         .background(Theme.surface)
         .ignoresSafeArea()

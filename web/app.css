@@ -1,3 +1,5 @@
+/* Google Sans, trimmed by scripts/make-font.py. Scripts it leaves out use the phone's own font. */
+@font-face { font-family: "Promptaway Sans"; src: url("google-sans.ttf") format("truetype"); font-weight: 400 700; font-display: swap; }
 :root {
   color-scheme: light dark;
   --surface: #F6F7FC; --low: #ECEFF9; --high: #DDE2F3;
@@ -19,8 +21,8 @@
 * { box-sizing: border-box; margin: 0; }
 [hidden] { display: none !important; }
 html { -webkit-text-size-adjust: 100%; }
-body { background: var(--surface); color: var(--ink); font: 400 1rem/1.5 system-ui, -apple-system, Roboto, sans-serif; min-height: 100dvh; overflow-wrap: anywhere; }
-h1, h2, h3 { line-height: 1.2; font-stretch: expanded; text-wrap: balance; }
+body { background: var(--surface); color: var(--ink); font: 400 1rem/1.5 "Promptaway Sans", system-ui, -apple-system, Roboto, sans-serif; min-height: 100dvh; overflow-wrap: anywhere; }
+h1, h2, h3 { line-height: 1.2; text-wrap: balance; }
 button, textarea, input, select { font: inherit; color: inherit; }
 button { border: 0; background: none; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
 :focus-visible { outline: 3px solid var(--dusk); outline-offset: 2px; }
