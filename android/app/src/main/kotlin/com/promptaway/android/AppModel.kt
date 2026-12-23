@@ -40,6 +40,11 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     val messages = Channel<String>(Channel.CONFLATED)
     /** Half-written prompts, kept per session. */
     val typed = mutableStateMapOf<String, String>()
+    /** The session list beside a conversation on a wide screen. Remembered between visits. */
+    var listHidden by mutableStateOf(storage.listHidden)
+        private set
+    fun hideList(hide: Boolean) { listHidden = hide; storage.listHidden = hide }
+
     /** Sessions the person chose to continue in a copy. Never assumed. */
     val copying = mutableStateMapOf<String, Boolean>()
 

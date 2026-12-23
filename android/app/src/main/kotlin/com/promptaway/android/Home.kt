@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -77,19 +78,20 @@ private fun ago(seconds: Double): String {
     return when { gap < 60 -> "now"; gap < 3600 -> "${gap / 60} min"; gap < 86_400 -> "${gap / 3600} h"; else -> "${gap / 86_400} d" }
 }
 
+private const val CLOSED = "Closed on your Mac"
 private val groups = listOf(
-    "Needs you" to setOf(Status.NeedsYou, Status.WaitingAtMac), "Working" to setOf(Status.Working), "Ready for a prompt" to setOf(Status.Idle),
+    "Needs you" to setOf(Status.NeedsYou, Status.WaitingAtMac), "Working" to setOf(Status.Working), "Ready for a prompt" to setOf(Status.Idle), CLOSED to setOf(Status.Idle),
 )
 
 @Composable
-fun Home(model: AppModel, modifier: Modifier, twoPane: Boolean) {
+fun Home(model: AppModel, modifier: Modifier, twoPane: Boolean, onHide: (() -> Unit)? = null) {
     var starting by rememberSaveable { mutableStateOf(false) }
     val mac = model.mac
     Box(modifier) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 12.dp, 16.dp, 96.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            item("head") { Header(model) }
+            item("head") { Header(model, onHide) }
             if (mac != null) for ((name, kinds) in groups) {
-                val rows = mac.sessions.filter { it.status in kinds }
+                val rows = mac.sessions.filter { it.status in kinds && it.closed == (name == CLOSED) }
                 if (rows.isEmpty()) continue
                 item(name) {
                     Text(name, Modifier.padding(4.dp, 18.dp, 4.dp, 6.dp).semantics { heading() }, color = palette.soft, style = MaterialTheme.typography.titleSmall)
@@ -111,15 +113,15 @@ fun Home(model: AppModel, modifier: Modifier, twoPane: Boolean) {
 }
 
 @Composable
-private fun Header(model: AppModel) {
+private fun Header(model: AppModel, onHide: (() -> Unit)?) {
     val mac = model.mac
     val ready = mac?.readiness ?: Readiness()
     var menu by remember { mutableStateOf(false) }
     var leaving by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().padding(4.dp, 8.dp, 0.dp, 4.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
-        LitWindow(ready, model.online, 60.dp)
+    Row(Modifier.fillMaxWidth().padding(4.dp, 8.dp, 0.dp, 4.dp), Arrangement.spacedBy(if (onHide == null) 16.dp else 12.dp), Alignment.CenterVertically) {
+        LitWindow(ready, model.online, if (onHide == null) 60.dp else 48.dp)
         Column(Modifier.weight(1f)) {
-            Text(mac?.macName ?: "Your Mac", maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.headlineSmall)
+            Text(mac?.macName ?: "Your Mac", maxLines = 2, overflow = TextOverflow.Ellipsis, style = if (onHide == null) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium)
             Text(
                 when {
                     !model.online -> if (mac == null) "Connecting" else "Reconnecting"
@@ -129,6 +131,7 @@ private fun Header(model: AppModel) {
                     else -> "Awake and connected"
                 }, color = palette.soft, style = MaterialTheme.typography.bodyMedium)
         }
+        if (onHide != null) IconButton(onHide, Modifier.offset(x = 12.dp)) { Icon(painterResource(R.drawable.panel), "Hide sessions") }
         Box {
             IconButton({ menu = true }) { Icon(painterResource(R.drawable.more), "More") }
             DropdownMenu(menu, { menu = false }) { DropdownMenuItem({ Text("Unpair this phone") }, { menu = false; leaving = true }) }

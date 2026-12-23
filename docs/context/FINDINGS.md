@@ -10,6 +10,7 @@ Facts that took effort to learn. Checked on 2026-12-23 with Claude Code 2.1.312 
 - `--resume <old> --fork-session --session-id <new>` lets us choose the copy's id.
 - `claude agents --json` lists VS Code sessions too, although the docs are unclear. It takes about 0.1 s and 146 MB while it runs.
 - Conversations are at `~/.claude/projects/<folder>/<session id>.jsonl`. The format is internal. One real file was 1.6 GB, and most bytes are records we don't need. Skip rows with `isMeta`, `isSidechain`, or an `origin.kind` other than `human`.
+- A conversation file holds its titles in `custom-title` and `ai-title` rows (the newest counts), and `entrypoint` says what started it: `claude-vscode`, `cli` or `sdk-…`. The first and last few hundred KB are enough.
 - Saved messages can reach us before the last live text for the same message, so the phone must drop late live text.
 - Apps opened from Finder get a bare `PATH`. We ask the login shell for the real one.
 
@@ -20,7 +21,7 @@ Facts that took effort to learn. Checked on 2026-12-23 with Claude Code 2.1.312 
 - Sessions opened before the setting changed aren't connected until their VS Code window is reloaded.
 - With any wrapper set, the extension switches off its tools for open tabs and terminal output.
 - Terminal sessions have no such setting. Ideas not tried: channels (research preview), or the session's documented message socket, which can't approve anything.
-- Each bridge uses about 3.4 MB.
+- Each bridge uses about 3.4 to 4.1 MB.
 
 ## Android
 - Android 17 asks before an app may reach local network addresses (`ACCESS_LOCAL_NETWORK`).

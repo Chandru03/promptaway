@@ -105,6 +105,29 @@ _ = got.wait(timeout: .now() + 3)
 check("finished line is reported once", queue.sync { seen } == ["g1-0"])
 queue.sync { follower?.close(); follower = nil }
 
+// Closed sessions
+let projects = folder.appendingPathComponent("projects"), place = folder.appendingPathComponent("My app")
+let name = String(place.path.map { $0.isASCII && ($0.isLetter || $0.isNumber) ? $0 : "-" })
+try! FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+try! FileManager.default.createDirectory(at: projects.appendingPathComponent(name), withIntermediateDirectories: true)
+func save(_ id: String, _ rows: [[String: Any]]) {
+    try! Data(rows.map { line($0) + Data([10]) }.joined()).write(to: projects.appendingPathComponent(name).appendingPathComponent(id + ".jsonl"))
+}
+func said(_ text: String, _ entry: String, _ cwd: String) -> [String: Any] { ["type": "user", "uuid": "u", "cwd": cwd, "entrypoint": entry, "message": ["content": text]] }
+let filler: [String: Any] = ["type": "assistant", "uuid": "f", "message": ["content": String(repeating: "x", count: 400_000)]]
+let ids = (1...4).map { "4B2D7C1E-0000-4000-8000-00000000000\($0)" }
+save(ids[0], [said("hello there", "claude-vscode", place.path), ["type": "ai-title", "aiTitle": "Old"], filler, ["type": "ai-title", "aiTitle": "New"]])
+save(ids[1], [said("hi", "sdk-cli", place.path)])
+save(ids[2], [said("first words", "cli", place.path)])
+save(ids[3], [said("x", "cli", "/somewhere/else")])
+var recent: [Transcript.Saved] = []
+let scanned = DispatchSemaphore(value: 0)
+Transcript.recent(in: projects) { recent = $0; scanned.signal() }
+_ = scanned.wait(timeout: .now() + 5)
+check("closed sessions have their newest title", recent.first { $0.id == ids[0] }?.title == "New")
+check("a session without a title uses its first prompt", recent.first { $0.id == ids[2] }?.title == "first words" && recent.first { $0.id == ids[2] }?.cwd == place.path)
+check("script sessions and moved folders are left out", recent.count == 2)
+
 // Listing
 let listing = #"[{"sessionId":"4B2D7C1E-0000-4000-8000-000000000001","cwd":"/a","status":"busy","pid":7},{"sessionId":"../x","cwd":"/b"},{"cwd":"/c"}]"#
 check("listing keeps valid rows only", ClaudeCLI.parseList(Data(listing.utf8))?.map(\.pid) == [7])

@@ -301,6 +301,7 @@ private fun Composer(model: AppModel, id: String, session: Session?) {
     val blocked = session == null || session.mode == PromptMode.Blocked
     val hint = when {
         session == null -> if (id == AppModel.NEW) "Starting on your Mac" else if (model.mac == null) null else "This session was closed on your Mac."
+        session.closed -> "This session is closed on your Mac. Your prompt opens it again, in the same conversation."
         session.status == Status.WaitingAtMac -> "Claude is waiting for an answer in the window where this session is open. Only your Mac can answer it."
         session.mode == PromptMode.Blocked -> "Claude is working in this session on your Mac. You can follow along here."
         session.mode == PromptMode.Copy -> "Your next prompt starts a copy. The session on your Mac stays as it is."
@@ -311,7 +312,7 @@ private fun Composer(model: AppModel, id: String, session: Session?) {
         model.typed.remove(id)
         model.send(id, null, text, copy = session?.mode == PromptMode.Copy)
     }
-    if (session?.mode == PromptMode.Copy && model.copying[id] != true) return ReadOnly { model.copying[id] = true }
+    if (session?.mode == PromptMode.Copy && model.copying[id] != true) return ReadOnly(model.mac?.editorConnected == true) { model.copying[id] = true }
     Column(Modifier.padding(12.dp, 4.dp, 12.dp, 10.dp)) {
         if (hint != null) Text(hint, Modifier.padding(12.dp, 0.dp, 12.dp, 8.dp), color = p.soft, style = MaterialTheme.typography.bodySmall)
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(p.low).padding(4.dp), Arrangement.spacedBy(6.dp), Alignment.Bottom) {
@@ -331,10 +332,11 @@ private fun Composer(model: AppModel, id: String, session: Session?) {
 
 /** For a session that isn't connected. Its messages still arrive live, but a prompt could only go to a copy. */
 @Composable
-private fun ReadOnly(onCopy: () -> Unit) {
+private fun ReadOnly(connected: Boolean, onCopy: () -> Unit) {
     val p = palette
     Column(Modifier.padding(12.dp, 4.dp, 12.dp, 10.dp).fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(p.low).padding(18.dp, 14.dp, 14.dp, 14.dp), Arrangement.spacedBy(12.dp)) {
-        Text("You can follow this session here. To prompt it too, connect VS Code in Promptaway on your Mac, then reload the VS Code window.",
+        Text(if (connected) "This session started before VS Code was connected, so for now you can only follow it here. On your Mac, press Cmd+Shift+P in its VS Code window and choose Reload Window. You only do this once."
+             else "You can follow this session here. To prompt it too, open Promptaway on your Mac, choose Sessions, then Connect.",
             color = p.soft, style = MaterialTheme.typography.bodyMedium)
         Pill("Continue in a copy", onClick = onCopy)
     }

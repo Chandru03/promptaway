@@ -10,8 +10,7 @@ public enum Transcript {
         guard UUID(uuidString: id) != nil else { return nil }
         let fm = FileManager.default
         if let cwd {
-            let folder = String(cwd.map { $0.isASCII && ($0.isLetter || $0.isNumber) ? $0 : "-" })
-            let guess = root.appendingPathComponent(folder).appendingPathComponent(id + ".jsonl")
+            let guess = root.appendingPathComponent(encoded(cwd)).appendingPathComponent(id + ".jsonl")
             if fm.fileExists(atPath: guess.path) { return guess }
         }
         for folder in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
@@ -20,6 +19,65 @@ public enum Transcript {
         }
         return nil
     }
+
+    struct Saved: Equatable { var id: String, cwd: String, title: String, updatedAt: Double }
+    private static var known: [String: (date: Date, saved: Saved?)] = [:]     // only used on `scanning`
+    private static let scanning = DispatchQueue(label: "promptaway.saved", qos: .utility)
+
+    /// Conversations people had in the last two weeks, newest first. Unchanged files aren't read again.
+    static func recent(in root: URL = root, limit: Int = 40, _ done: @escaping ([Saved]) -> Void) {
+        scanning.async {
+            let fm = FileManager.default, oldest = Date().addingTimeInterval(-14 * 86_400)
+            var files: [(url: URL, date: Date)] = []
+            for folder in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
+                for file in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] where file.pathExtension == "jsonl" {
+                    if let date = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, date > oldest { files.append((file, date)) }
+                }
+            }
+            files.sort { $0.date > $1.date }
+            var found: [Saved] = [], seen: [String: (date: Date, saved: Saved?)] = [:]
+            for (url, date) in files {
+                if found.count == limit { break }
+                let saved: Saved?
+                if let before = known[url.path], before.date == date { saved = before.saved }
+                else { saved = autoreleasepool { describe(url, date) } }       // one file in memory at a time
+                seen[url.path] = (date, saved)
+                if let saved, fm.fileExists(atPath: saved.cwd) { found.append(saved) }
+            }
+            known = seen
+            done(found)
+        }
+    }
+
+    /// Reads only the start and end of the file. Returns nil for sessions that scripts and other apps ran.
+    static func describe(_ url: URL, _ date: Date) -> Saved? {
+        let id = url.deletingPathExtension().lastPathComponent
+        guard UUID(uuidString: id) != nil, let file = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? file.close() }
+        let head = (try? file.read(upToCount: 1 << 17)) ?? Data()
+        var tail = Data()
+        if let size = try? file.seekToEnd(), size > UInt64(head.count) {
+            try? file.seek(toOffset: max(UInt64(head.count), size - min(size, 1 << 18)))
+            tail = (try? file.readToEnd()) ?? Data()
+        }
+        func rows(_ data: Data, with text: String) -> [[String: Any]] {
+            let mark = Data(text.utf8)
+            return data.split(separator: 10).filter { $0.range(of: mark) != nil }.compactMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        }
+        let started = rows(head, with: "\"cwd\"")
+        let folder = url.deletingLastPathComponent().lastPathComponent
+        // Claude finds a conversation by the folder it started in, so use that one.
+        guard let cwd = started.lazy.compactMap({ $0["cwd"] as? String }).first(where: { encoded($0) == folder }),
+              started.lazy.compactMap({ $0["entrypoint"] as? String }).first?.hasPrefix("sdk") != true else { return nil }
+        let late = rows(tail, with: "-title\"")
+        let early = rows(head, with: "-title\"")
+        func last(_ key: String) -> String? { (late.last { $0[key] is String } ?? early.last { $0[key] is String })?[key] as? String }
+        let first = head.split(separator: 10).lazy.flatMap { parse(Data($0)) }.first { $0.kind == "user" }?.text
+        guard let title = (last("customTitle") ?? last("aiTitle") ?? first)?.oneLine, !title.isEmpty else { return nil }
+        return Saved(id: id, cwd: cwd, title: title.count > 60 ? title.prefix(60) + "…" : title, updatedAt: date.timeIntervalSince1970)
+    }
+
+    private static func encoded(_ cwd: String) -> String { String(cwd.map { $0.isASCII && ($0.isLetter || $0.isNumber) ? $0 : "-" }) }
 
     /// Reads backwards from the end. Conversation files can exceed a gigabyte, so never read one whole.
     public static func tail(_ url: URL, limit: Int = 80, maxBytes: Int = 24 << 20) -> [TranscriptItem] {

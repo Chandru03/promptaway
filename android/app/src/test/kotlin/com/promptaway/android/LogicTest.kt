@@ -75,6 +75,12 @@ class LogicTest {
         assertNull(decodeQr(ByteArray(stride * 480), stride, 640, 480))
     }
 
+    @Test fun closedSessionsAreMarked() {
+        val state = Wire.state(org.json.JSONObject("""{"editorConnected":true,"sessions":[{"id":"a","promptMode":"direct","closed":true},{"id":"b","promptMode":"direct"}]}"""))
+        assertEquals(listOf(true, false), state.sessions.map { it.closed })
+        assertEquals(true, state.editorConnected)
+    }
+
     @Test fun markdown() {
         val blocks = Markdown.parse("# Title\nOne **bold** and `code`\nmore\n\n- a\n  still a\n- b\n1. c\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n```swift\nlet x = 1\n\n- not a list\n```\nend https://x.dev/a")
         assertEquals(listOf("Heading", "Paragraph", "Point", "Point", "Point", "Table", "Code", "Paragraph"), blocks.map { it::class.simpleName })
