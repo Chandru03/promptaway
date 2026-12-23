@@ -13,6 +13,9 @@ The Android app on iOS with the same design, installed on their own iPhone and n
 
 - After pairing, no sessions showed. The Mac app had picked an old `claude` that can't list them, and hid the error. Fixed in `ClaudeCLI.choose`, and the Mac app now says when Claude Code is too old. This fix isn't pushed yet.
 
+- Every session then offered only a copy, because all of them were opened before Connect. The iPhone app and Mac app didn't have Chandru's newer fixes yet. Merged `android-app` into `ios-app`, and brought closed sessions, the Mac's reasons (`note`) and the hidden session list to the iPhone app.
+- `scripts/shared_session.py` on Hariharan's Mac: 36 of 37 pass. The failure is the known one in STATUS.md.
+
 ## Differences from Android
 - No half-open postures.
 - iOS can't tell us whether Tailscale is installed, only whether it's on, so one button opens its App Store page.
