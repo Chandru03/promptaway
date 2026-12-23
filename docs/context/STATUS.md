@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. The Android app and session sharing are on the branch `android-app`. The iPhone app is for `ios-app`, which starts from it. Its code is still on Hariharan's Mac, not pushed yet.
+Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. The Android app and session sharing are on the branch `android-app`. The iPhone app is on `ios-app`, which starts from it, together with the Mac side of model, effort, mode, agents, skills and plan usage.
 
 ## Works and was tested
 - Mac app: menu bar, main window, login item, restart after a crash

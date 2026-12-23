@@ -15,4 +15,4 @@ Typing `/` on the phone shows their skills, as VS Code does. Then: `/usage` open
 Mac 78, iPhone 53, `settings.py` 22, `shared_session.py` 37 and `integration.py` 36, all passed. Not run: `phone_ui.py`, Android. The fallbacks for sessions with an older bridge have no test of their own.
 
 ## Next
-- Android and the phone page. `docs/API.md` has the fields, but it isn't pushed yet, like the rest of the code.
+- Android and the phone page. `docs/API.md` has the fields. All the code is on `ios-app` now.

@@ -19,7 +19,10 @@ The Mac's QR code holds `http://<address>:4587/pair#pair=<code>`. A code works o
 | `GET /api/state` | | The state object below |
 | `GET /api/events?session=<id>` | | Server-sent events. `session` is optional. |
 | `GET /api/sessions/<id>/messages` | | `{"items": [...]}`, the most recent 80 |
-| `POST /api/sessions` | `{"id", "folder", "text"}` | `{"session"}`. `folder` must be a `path` from the state. |
+| `POST /api/sessions` | `{"id", "folder", "text", "model"?, "effort"?, "mode"?}` | `{"session"}`. `folder` must be a `path` from the state. |
+| `GET /api/setup?folder=<path>` | | `{"setup"}`: what a new session there would start with |
+| `GET /api/usage?session=<id>&details=1` | | `{"usage"}`: how much of the plan is used. Both parts are optional. Without `session` it's for the Mac's own login. Ask without `details` first: that takes under a second, and with it several. |
+| `POST /api/sessions/<id>/setup` | `{"model"?, "effort"?, "mode"?}` | `{"setup"}` after the change. Works while Claude is working, and for a session that isn't running. `400` or `409` with a reason if it can't be done. |
 | `POST /api/sessions/<id>/prompt` | `{"id", "text", "copy"?}` | `{"session"}`. `409` if `promptMode` is `copy` and `copy` isn't `true`. With it, the prompt starts a copy and the **new id** is returned. |
 | `POST /api/sessions/<id>/stop` | `{}` | `{"ok": true}` |
 | `POST /api/approvals/<id>` | `{"allow", "answers"?, "note"?}` | `{"ok": true}`. `409` if already answered. |
@@ -30,7 +33,8 @@ The Mac's QR code holds `http://<address>:4587/pair#pair=<code>`. A code works o
 - `macName`
 - `editorConnected`: VS Code shares the sessions it starts
 - `readiness`: `awake`, `power`, `restart`, `reachable`
-- `sessions[]`: `id`, `title`, `project`, `path`, `status`, `promptMode`, `startedFromPhone`, `updatedAt`, `error`, `closed`, `note`, `needsReload`
+- `sessions[]`: `id`, `title`, `project`, `path`, `status`, `promptMode`, `startedFromPhone`, `updatedAt`, `error`, `closed`, `note`, `needsReload`, `agents`
+  - `agents`: how many agents are working in it right now
   - `closed`: not running on the Mac. A prompt opens the same conversation again, with the same id.
   - `note`: why this session can't be prompted, written for the person. Show it as it is when `promptMode` is `copy` or `blocked`, and don't guess a reason.
   - `needsReload`: reloading its VS Code window would connect it
@@ -44,9 +48,33 @@ Each event is JSON with a `type`:
 - `state`: the full state, sent on connecting and after every change
 - `items`: new messages for the open session. Ignore ids you already have.
 - `draft`: live text for the open session. `reset` starts a new piece. Drop the draft when an `assistant` item arrives, and ignore more text until the next `reset`.
+- `setup`: the open session's settings, sent on connecting and after every change, also one made in VS Code
+- `agents`: the open session's agents, as a full list each time
 - `ping`: every 15 seconds. Reconnect if nothing arrives for 35 seconds.
 
 Open the event stream first and load messages after its first event. That way nothing is missed.
+
+## Setup
+The Mac writes the names, and offers only what this session's own Claude has. Never keep a list of models in an app.
+- `models[]`: `id`, `name`, `detail`, `efforts` (ids, empty if it has no effort setting), `auto` (can use the mode `auto`), `older` (show these behind a button)
+- `efforts[]`, `modes[]`, `agents[]`: `id`, `name`, `detail`
+- `commands[]`: `name`, `detail`, `hint` (what may follow it, can be empty), `aliases`. The person's skills and Claude's commands. To use one, start a prompt with `/<name>`. It can still be filled when `note` is present.
+- `model`, `effort`, `mode`: the ids in use. `model` can be a name that isn't in the list.
+- `note`: if present, nothing can be changed. Show it as it is.
+
+Skipping permissions can't be chosen from a phone. If it was chosen on the Mac, it's in `modes` so it can be shown.
+
+To use an agent, start a prompt with `@agent-<id>`.
+
+## Usage
+Open a window with this when the person chooses or sends `/usage`, `/cost` or `/stats`, and don't send that as a prompt. Don't keep it on the phone.
+- `account[]`: `name`, `value`
+- `limits[]`: `name`, `percent`, `resetsAt`, `level` (`normal`, `high`, `full`)
+- `note`: why there are no limits
+- `day`, `week`: only with `details`. `tips[]` and `groups[].items[]` have `name`, `detail` and `percent`.
+
+## Agents
+`id`, `name`, `task`, `doing` (its latest step), `steps`, `state` (`working`, `done`, `failed`, `stopped`), `startedAt`. The last six finished ones stay in the list.
 
 ## Messages
 `id`, `kind` (`user`, `assistant`, `tool`, `result`, `note`), `text`, `tool`, `toolId`, `failed`, `time`. A `result` belongs to the `tool` with the same `toolId`.

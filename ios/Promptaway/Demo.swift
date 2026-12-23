@@ -1,0 +1,119 @@
+#if DEBUG
+import SwiftUI
+
+/// Made-up content, so every screen can be checked on a real phone without showing anyone's sessions. See scripts/ios_screens.sh.
+enum Demo {
+    /// Draws every screen to PNG files, then quits.
+    @MainActor static func draw(to folder: String, in scene: UIWindowScene) async {
+        let phone = CGSize(width: 430, height: 932), wide = CGSize(width: 1024, height: 768)
+        let shots: [(String, CGSize, UIUserInterfaceStyle)] = ["pair", "link", "home", "chat", "ask", "question", "copy", "closed", "offline", "mode", "model", "agents", "skills", "match", "usage"].map { ($0, phone, .light) }
+            + ["home", "chat", "ask", "model", "agents", "skills", "usage"].map { ($0, phone, .dark) } + ["home", "ask", "hidden"].map { ($0, wide, .light) }
+        // All at once, with time for the offline banner, which waits two seconds.
+        let windows = shots.map { screen, size, style in
+            let window = UIWindow(windowScene: scene)
+            window.frame = CGRect(origin: .zero, size: size)
+            window.overrideUserInterfaceStyle = style
+            let sheet = SetupChips.Choices(rawValue: screen)
+            let view = Group { if let sheet { SetupDemo(which: sheet, setup: setup, agents: agents) } else if screen == "usage" { ScrollView { UsageView(usage: usage, problem: nil, looking: false) {}.padding(.init(top: 28, leading: 20, bottom: 24, trailing: 20)) }.background(Theme.surface) } else { Root() } }
+            window.rootViewController = UIHostingController(rootView: view.environment(model(screen)).foregroundStyle(Theme.ink).tint(Theme.dusk))
+            window.isHidden = false
+            return window
+        }
+        try? await Task.sleep(for: .seconds(3.5))
+        for ((screen, size, style), window) in zip(shots, windows) {
+            let image = UIGraphicsImageRenderer(size: size).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
+            try? image.pngData()?.write(to: URL(filePath: folder).appending(path: "\(screen)\(style == .dark ? "-dark" : "")\(size == wide ? "-wide" : "").png"))
+        }
+        exit(0)
+    }
+
+    static let setup = Setup(models: [
+        .init(id: "default", name: "Opus 5.6", detail: "Default. For complex work and everyday tasks", efforts: ["low", "medium", "high", "xhigh", "max"], auto: true, older: false),
+        .init(id: "sonnet", name: "Sonnet 5.6", detail: "Most efficient for simpler tasks", efforts: ["low", "medium", "high", "xhigh", "max"], auto: true, older: false),
+        .init(id: "haiku", name: "Haiku 5.5", detail: "Fastest for quick answers", efforts: ["low", "medium", "high"], auto: true, older: false),
+        .init(id: "old", name: "Opus 5.5", detail: "For complex work and everyday tasks", efforts: ["high"], auto: true, older: true),
+    ], efforts: [("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Extra high"), ("max", "Max")].map { .init(id: $0.0, name: $0.1, detail: "") }, modes: [
+        .init(id: "default", name: "Manual", detail: "Asks before edits and most commands"),
+        .init(id: "acceptEdits", name: "Accept edits", detail: "Edits and deletes project files without asking"),
+        .init(id: "plan", name: "Plan", detail: "Explores and presents a plan before editing"),
+        .init(id: "auto", name: "Auto", detail: "Runs what it judges lower-risk, blocks the rest, rarely asks"),
+    ], agents: [
+        .init(id: "Explore", name: "Explore", detail: "Fast read-only search agent for locating code."),
+        .init(id: "Plan", name: "Plan", detail: "Software architect agent for designing implementation plans."),
+        .init(id: "general-purpose", name: "General purpose", detail: "For researching complex questions and multi-step tasks."),
+    ], model: "default", effort: "high", mode: "acceptEdits", commands: [
+        .init(name: "release-notes", detail: "Writes release notes from the merged pull requests.", hint: "[version]", aliases: []),
+        .init(name: "check-forecast", detail: "Compares the forecast with the weather station.", hint: "", aliases: []),
+        .init(name: "team:raise-pr", detail: "Opens a pull request in the team's style.", hint: "", aliases: ["raise-pr"]),
+        .init(name: "team:record-demo", detail: "Records a short video of a feature.", hint: "", aliases: ["record-demo"]),
+        .init(name: "code-review", detail: "Reviews the current changes for bugs.", hint: "[low|medium|high]", aliases: ["review"]),
+        .init(name: "simplify", detail: "Tidies up the changed code.", hint: "[target]", aliases: []),
+        .init(name: "compact", detail: "Frees up context by summarizing the conversation so far.", hint: "", aliases: []),
+    ])
+    static var usage: Usage {
+        let now = Date().timeIntervalSince1970
+        return Usage(account: [.init(name: "Email", value: "sam@example.com"), .init(name: "Plan", value: "Claude Max")],
+                     limits: [.init(name: "Session (5 hours)", percent: 28, resetsAt: now + 3600, high: false), .init(name: "Weekly (7 days)", percent: 82, resetsAt: now + 300_000, high: true),
+                              .init(name: "Weekly Fable", percent: 16, resetsAt: now + 300_000, high: false)],
+                     day: .init(tips: [.init(name: "Start fresh when you switch tasks", detail: "run /clear", percent: 87), .init(name: "Run fewer sessions at once", detail: "up to 7 at once", percent: 24)],
+                                groups: [.init(name: "Skills", items: [.init(name: "/release-notes", detail: "", percent: 6)]), .init(name: "Agents", items: [.init(name: "Explore", detail: "", percent: 5)])]))
+    }
+    static let agents = [
+        Agent(id: "1", name: "Explore", task: "Find where rain times are formatted", doing: "Reading src/forecast.ts", steps: 4, state: .working, startedAt: 0),
+        Agent(id: "2", name: "General purpose", task: "Check the station time zones", doing: "Running npm test", steps: 2, state: .working, startedAt: 0),
+        Agent(id: "3", name: "Explore", task: "List the forecast tests", doing: nil, steps: 6, state: .done, startedAt: 0),
+    ]
+
+    @MainActor static func model(_ screen: String) -> AppModel {
+        let now = Date().timeIntervalSince1970
+        func session(_ id: String, _ title: String, _ project: String, _ status: Status, _ mode: PromptMode, _ age: Double, phone: Bool = false, closed: Bool = false) -> Session {
+            Session(id: id, title: title, project: project, path: "/Users/sam/Code/\(project)", status: status, mode: mode, fromPhone: phone, updatedAt: now - age, error: nil, closed: closed,
+                    note: mode == .copy ? "This session isn't connected to your phone yet, so you can only follow it here. To connect it, reload its VS Code window once: press Cmd+Shift+P and choose Reload Window." : nil)
+        }
+        let ask = Approval(id: "a", sessionId: "1", sessionTitle: "Fix the rain forecast", project: "weather-app", tool: "Bash", detail: "npm test -- --watch=false forecast", questions: nil)
+        let question = Approval(id: "q", sessionId: "1", sessionTitle: "Fix the rain forecast", project: "weather-app", tool: "AskUserQuestion", detail: "", questions: [
+            Question(text: "Which units should the forecast use?", choices: [Choice(label: "Metric", description: "Celsius and millimetres"), Choice(label: "Imperial", description: "Fahrenheit and inches")], many: false)])
+        let sessions = [
+            session("1", "Fix the rain forecast", "weather-app", screen == "chat" ? .working : .needsYou, .direct, 40),
+            session("2", "Add offline maps", "trail-guide", .working, .direct, 190),
+            session("3", "Tidy up the settings page", "weather-app", .idle, .direct, 1500, phone: true),
+            session("4", "Write the release notes for spring", "trail-guide", .idle, .copy, 9000),
+            session("5", "Speed up the photo import", "album", .idle, .direct, 100_000, closed: true),
+        ]
+        let items = [
+            Item(id: "1", kind: "user", text: "The forecast shows rain a day late. Can you find out why?"),
+            Item(id: "2", kind: "tool", text: "src/forecast.ts", tool: "Read", toolId: "t1"), Item(id: "3", kind: "result", text: "120 lines", toolId: "t1"),
+            Item(id: "4", kind: "tool", text: "npm test", tool: "Bash", toolId: "t2"), Item(id: "5", kind: "result", text: "1 failed", toolId: "t2", failed: true),
+            Item(id: "6", kind: "assistant", text: """
+            ### Found it
+            The dates are read as **UTC**, then shown in local time by `formatDay`. See [the docs](https://example.com).
+
+            - Times after 22:00 move to the next day
+            - Only rain is affected
+
+            | Hour | Shown | Right |
+            |---|---|---|
+            | 21:00 | Mon | Mon |
+            | 23:00 | Tue | Mon |
+
+            ```ts
+            const day = toLocalDay(reading.time, station.zone)
+            ```
+            Shall I fix it and add a test?
+            """),
+            Item(id: "7", kind: "user", text: "Yes please"),
+        ]
+        var state = MacState(macName: "Sam’s MacBook", readiness: Readiness(awake: true, power: true, restart: false, reachable: true), sessions: sessions)
+        if screen == "ask" { state.approvals = [ask] }
+        if screen == "question" { state.approvals = [question] }
+        let open = ["chat": "1", "ask": "1", "question": "1", "copy": "4", "closed": "5", "hidden": "2", "skills": "3", "match": "3"][screen]
+        let model = AppModel(demo: state, open: open, items: open == nil ? [] : items, online: screen != "offline", setup: setup, agents: screen == "chat" ? agents : [])
+        if screen == "skills" { model.typed["3"] = "/" }
+        if screen == "match" { model.typed["3"] = "/re" }
+        model.setDemo(listHidden: screen == "hidden")
+        if screen == "pair" || screen == "link" { model.forgetDemo() }
+        if screen == "link" { model.link = PairLink(host: "100.64.0.1", port: 4587, code: "demo-code") }
+        return model
+    }
+}
+#endif

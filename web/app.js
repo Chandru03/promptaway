@@ -385,8 +385,8 @@ function gate() {
     if (result.error) { go.disabled = false; if (!result.offline) history.replaceState(null, '', '/'); toast(result.error); return; }
     history.replaceState(null, '', '/'); $('gate').hidden = true; probe();
   } }, 'Pair phone');
-  // On Android the app can take over, and it's the better place to be.
-  const app = /Android/.test(navigator.userAgent) && el('a', { class: 'button main', href: `promptaway://pair?link=${encodeURIComponent(location.href)}` }, 'Open in the app');
+  // On a phone with the app, it can take over, and it's the better place to be.
+  const app = /Android|iPhone|iPad/.test(navigator.userAgent) && el('a', { class: 'button main', href: `promptaway://pair?link=${encodeURIComponent(location.href)}` }, 'Open in the app');
   if (app) go.className = 'button';
   $('gate').replaceChildren(panes({ awake: true, power: true, restart: true, reachable: true }), el('h1', {}, 'Pair this phone'),
     el('p', {}, 'This phone will be able to read your Claude Code sessions and run prompts on your Mac. You can remove it on the Mac at any time.'), ...[app, name, go].filter(Boolean));

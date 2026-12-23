@@ -1,0 +1,351 @@
+import SwiftUI
+
+struct Chat: View {
+    @Environment(AppModel.self) private var model
+    let id: String, back: (() -> Void)?
+
+    var body: some View {
+        let session = model.mac?.sessions.first { $0.id == id }, approval = model.mac?.approvals.first { $0.sessionId == id }
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                if let back {
+                    Button(action: back) { Icon(.back).frame(width: 24, height: 24).frame(width: 48, height: 48).contentShape(Rectangle()) }
+                        .buttonStyle(.plain).accessibilityLabel("All sessions")
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(session?.title ?? (id == AppModel.new ? "New session" : "Session closed")).face(.heading).lineLimit(1).accessibilityAddTraits(.isHeader)
+                    if let session { Text(session.path).face(.small).foregroundStyle(Theme.soft).lineLimit(1).truncationMode(.head) }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.padding(.init(top: 6, leading: back == nil ? 20 : 4, bottom: 6, trailing: 16))
+            Log(id: id, session: session)
+            ZStack {
+                if let approval {
+                    AskCard(approval: approval).id(approval.id).padding(.horizontal, 12).padding(.vertical, 4)
+                        .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
+                }
+            }.layoutPriority(1).animation(Theme.bouncy, value: approval?.id)
+            Composer(id: id, session: session)
+        }.frame(maxWidth: 760).frame(maxWidth: .infinity)
+    }
+}
+
+private struct Log: View {
+    @Environment(AppModel.self) private var model
+    let id: String, session: Session?
+    @State private var position = ScrollPosition(edge: .bottom)
+    @State private var atEnd = true
+
+    var body: some View {
+        let talk = model.talk, waiting = model.unsent.filter { $0.session == id || ($0.session == nil && id == AppModel.new) }
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                if talk.rows.isEmpty, waiting.isEmpty {
+                    Text(model.loading ? "Loading messages" : "Messages will appear here.").face(.body).foregroundStyle(Theme.soft).frame(maxWidth: .infinity)
+                }
+                ForEach(talk.rows) { Row(line: $0).equatable() }
+                ForEach(waiting) { UnsentBubble(entry: $0) }
+                if let error = session?.error {
+                    Text(error).face(.body).foregroundStyle(Theme.bad).padding(.horizontal, 14).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Theme.badTint, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                if session?.status == .working, !talk.isWriting {
+                    HStack(spacing: 10) { StatusMark(status: .working); Text("Claude is working").face(.medium).foregroundStyle(Theme.soft) }
+                }
+            }.padding(.horizontal, 18).padding(.vertical, 12)
+        }
+        .defaultScrollAnchor(.bottom)
+        .scrollPosition($position)
+        .scrollDismissesKeyboard(.interactively)
+        .onScrollGeometryChange(for: Bool.self) { $0.visibleRect.maxY >= $0.contentSize.height - 60 } action: { _, now in atEnd = now }
+        // Follow the end, unless the person has scrolled up to read. Their own prompt always shows.
+        .onChange(of: talk.rows.last) { if atEnd { position.scrollTo(edge: .bottom) } }
+        .onChange(of: session?.status) { if atEnd { position.scrollTo(edge: .bottom) } }
+        .onChange(of: waiting.count) { old, new in if new > old || atEnd { position.scrollTo(edge: .bottom) } }
+    }
+}
+
+private struct Row: View, Equatable {
+    let line: Line
+    var body: some View {
+        switch line {
+        case .me(_, let text): Bubble { Text(text).face(.body).textSelection(.enabled) }
+        case .claude(_, let blocks): Blocks(blocks: blocks).textSelection(.enabled)
+        case .step(_, let tool, let text, let result, let failed): Step(tool: tool, text: text, result: result, failed: failed)
+        case .note(_, let text): Text(text).face(.medium).foregroundStyle(Theme.soft).multilineTextAlignment(.center).frame(maxWidth: .infinity)
+        }
+    }
+}
+
+private struct Bubble<Content: View>: View {
+    var faded = false
+    @ViewBuilder let content: Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) { content }
+            .foregroundStyle(Theme.onTint).padding(.horizontal, 16).padding(.vertical, 10)
+            .background(Theme.duskTint.opacity(faded ? 0.6 : 1), in: UnevenRoundedRectangle(topLeadingRadius: 20, bottomLeadingRadius: 20, bottomTrailingRadius: 6, topTrailingRadius: 20, style: .continuous))
+            .padding(.leading, 48).frame(maxWidth: .infinity, alignment: .trailing)
+    }
+}
+
+private struct UnsentBubble: View {
+    @Environment(AppModel.self) private var model
+    let entry: Unsent
+    var body: some View {
+        Bubble(faded: true) {
+            Text(entry.text).face(.body)
+            Text(entry.failed.map { "Not sent. \($0)" } ?? (model.online ? "Sending" : "Will send when your Mac is back")).face(.small).opacity(0.8)
+            if entry.failed != nil {
+                HStack(spacing: 8) {
+                    Pill(text: "Try again", tone: .plain) { model.retry(entry.id) }
+                    Pill(text: "Remove", tone: .plain) { model.discard(entry.id) }
+                }.padding(.top, 8)
+            }
+        }
+    }
+}
+
+private struct Step: View {
+    let tool: String, text: String, result: String?, failed: Bool
+    @State private var open = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button { withAnimation(Theme.bouncy) { open.toggle() } } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(failed ? "\(tool) failed" : tool).face(.medium, weight: 600).foregroundStyle(failed ? Theme.bad : Theme.ink).lineLimit(1).layoutPriority(1)
+                    Text(text.replacingOccurrences(of: "\n", with: " ")).face(.medium).foregroundStyle(Theme.soft).lineLimit(1)
+                    Spacer(minLength: 0)
+                }.padding(.vertical, 5).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityHint(open ? "Hides details" : "Shows details")
+            if open {
+                Text(text + (result.map { $0.isEmpty ? "" : "\n\n" + $0 } ?? "")).face(.mono).textSelection(.enabled)
+                    .padding(.horizontal, 14).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.low, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+        }
+    }
+}
+
+// MARK: Markdown
+
+private struct Styled: View {
+    let spans: [Span]
+    var face = Face.body, weight: Int? = nil
+    @ScaledMetric(relativeTo: .body) private var scale = 1.0
+
+    var body: some View {
+        Text(spans.reduce(into: AttributedString()) { whole, span in
+            var part = AttributedString(span.text)
+            if span.code {
+                part.font = .system(size: (face == .body ? 14 : 13) * scale, design: .monospaced)
+                part.backgroundColor = Theme.low
+            } else if span.bold { part.font = Font(face.font(weight: 700, scale: scale)) }
+            if let link = span.link, let url = URL(string: link) { part.link = url; part.foregroundColor = Theme.dusk; part.underlineStyle = .single }
+            whole += part
+        }).face(face, weight: weight)
+    }
+}
+
+private struct Blocks: View {
+    let blocks: [Block]
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                switch block {
+                case .paragraph(let spans): Styled(spans: spans)
+                case .heading(let spans): Styled(spans: spans, face: .heading).padding(.top, 6).accessibilityAddTraits(.isHeader)
+                case .code(let text):
+                    ScrollView(.horizontal) { Text(text).face(.mono).fixedSize().padding(.horizontal, 16).padding(.vertical, 12) }
+                        .scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                        .frame(maxWidth: .infinity, alignment: .leading).background(Theme.low).clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                case .point(let marker, let depth, let spans):
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(marker).face(.body).foregroundStyle(Theme.soft).frame(minWidth: 16, alignment: .leading)
+                        Styled(spans: spans)
+                    }.padding(.leading, CGFloat(depth) * 18)
+                case .table(let rows): Grid(rows: rows)
+                }
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct Grid: View {
+    let rows: [[[Span]]]
+    @ScaledMetric(relativeTo: .body) private var scale = 1.0
+    var body: some View {
+        // Column widths follow the longest cell, within reason.
+        let widths = (0..<(rows.map(\.count).max() ?? 0)).map { c in
+            min(240, max(64, CGFloat(rows.map { $0.indices.contains(c) ? $0[c].reduce(0) { $0 + $1.text.count } : 0 }.max() ?? 0) * 8 + 20)) * scale
+        }
+        ScrollView(.horizontal) {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(rows.indices, id: \.self) { r in
+                    HStack(alignment: .top, spacing: 0) {
+                        ForEach(rows[r].indices, id: \.self) { c in Styled(spans: rows[r][c], face: .medium, weight: r == 0 ? 700 : nil).padding(.trailing, 12).frame(width: widths[c], alignment: .leading) }
+                    }.padding(.vertical, 5)
+                    Theme.line.frame(width: widths.reduce(0, +), height: 1)
+                }
+            }
+        }.scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+    }
+}
+
+// MARK: Answering Claude
+
+struct AskCard: View {
+    @Environment(AppModel.self) private var model
+    let approval: Approval
+    var showSession = false
+    @State private var busy = false
+    @State private var answers: [Int: String] = [:]
+    @State private var height: CGFloat = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title).face(.heading).accessibilityAddTraits(.isHeader)
+            if showSession {
+                Button { model.open(approval.sessionId) } label: { Text("\(approval.sessionTitle), \(approval.project)").face(.medium).multilineTextAlignment(.leading) }.buttonStyle(.plain)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let questions = approval.questions {
+                        ForEach(questions.indices, id: \.self) { index in QuestionFields(question: questions[index]) { answers[index] = $0 } }
+                    } else {
+                        Text(approval.detail).face(.mono).foregroundStyle(Theme.ink).textSelection(.enabled).padding(.horizontal, 14).padding(.vertical, 12)
+                            .frame(maxWidth: .infinity, alignment: .leading).background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                }.onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
+            }
+            .frame(maxHeight: min(height, 300)).scrollBounceBehavior(.basedOnSize).scrollDismissesKeyboard(.interactively)
+            HStack(spacing: 10) {
+                Pill(text: approval.questions == nil ? "Deny" : "Skip", tone: .plain, wide: true) { reply(false) }.disabled(busy)
+                if let questions = approval.questions {
+                    Pill(text: "Send answer", tone: .lamp, wide: true) {
+                        reply(true, Dictionary(questions.indices.map { (questions[$0].text, answers[$0] ?? "") }) { $1 })
+                    }.disabled(busy || !questions.indices.allSatisfy { answers[$0]?.isEmpty == false })
+                } else { Pill(text: "Allow once", tone: .lamp, wide: true) { reply(true) }.disabled(busy) }
+            }
+        }
+        .foregroundStyle(Theme.onLamp).padding(18).background(Theme.lampTint, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+    }
+
+    private var title: String {
+        if approval.questions != nil { return "Claude has a question" }
+        switch approval.tool {
+        case "ExitPlanMode": return "Claude has a plan ready"
+        case "Bash": return "Run this command on your Mac?"
+        default: return "Allow \(approval.tool)?"
+        }
+    }
+
+    private func reply(_ allow: Bool, _ given: [String: String]? = nil) {
+        busy = true
+        UINotificationFeedbackGenerator().notificationOccurred(allow ? .success : .warning)
+        Task { if await !model.answer(approval, allow: allow, answers: given) { busy = false } }
+    }
+}
+
+private struct QuestionFields: View {
+    let question: Question, onAnswer: (String) -> Void
+    @State private var picked: Set<String> = []
+    @State private var own = ""
+
+    var body: some View {
+        Text(question.text).face(.body, weight: 600)
+        ForEach(question.choices, id: \.label) { choice in
+            let on = picked.contains(choice.label)
+            Button {
+                if !question.many { picked = [choice.label] } else if on { picked.remove(choice.label) } else { picked.insert(choice.label) }
+                own = ""
+                report()
+            } label: {
+                HStack(spacing: 12) {
+                    Tick(on: on, square: question.many)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(choice.label).face(.body).foregroundStyle(Theme.ink)
+                        if let more = choice.description { Text(more).face(.small).foregroundStyle(Theme.soft) }
+                    }.multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+                }.padding(.horizontal, 14).padding(.vertical, 8).frame(minHeight: 52)
+                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous)).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityElement(children: .combine).accessibilityAddTraits(on ? .isSelected : [])
+        }
+        TextField("", text: $own, prompt: Text("Something else").foregroundStyle(Theme.soft), axis: .vertical).face(.body).foregroundStyle(Theme.ink)
+            .padding(.horizontal, 14).padding(.vertical, 12).background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .accessibilityLabel("Your own answer")
+            .onChange(of: own) { if !own.allSatisfy(\.isWhitespace) { picked = [] }; report() }
+    }
+
+    private func report() {
+        let mine = own.trimmingCharacters(in: .whitespacesAndNewlines)
+        onAnswer(mine.isEmpty ? question.choices.map(\.label).filter(picked.contains).joined(separator: ", ") : mine)
+    }
+}
+
+private struct Composer: View {
+    @Environment(AppModel.self) private var model
+    let id: String, session: Session?
+    @FocusState private var writing: Bool
+    @State private var usage = false
+
+    var body: some View {
+        if session?.mode == .copy, !model.copying.contains(id) { ReadOnly(note: session?.note) { model.copying.insert(id) } } else { box }
+    }
+
+    private var box: some View {
+        let text = model.typed[id] ?? "", skills = session?.mode == .direct ? model.setup?.matches(text) ?? [] : [], ready = session != nil && session?.mode != .blocked && !text.allSatisfy(\.isWhitespace)
+        return VStack(alignment: .leading, spacing: 8) {
+            if !skills.isEmpty { Skills(found: skills) { name in
+                let isUsage = Setup.isUsage(name)
+                model.typed[id] = Setup.replace(slashIn: text, with: isUsage ? "" : name + " ")
+                if isUsage { showUsage() } else { writing = true }
+            }.transition(.opacity) }
+            else if let hint { Text(hint).face(.small).foregroundStyle(Theme.soft).padding(.horizontal, 12) }
+            VStack(spacing: 0) {
+                TextField("", text: Binding { model.typed[id] ?? "" } set: { model.typed[id] = $0 }, prompt: Text(session?.mode == .direct && model.setup?.commands.isEmpty == false ? "Ask Claude, or type / for skills" : "Ask Claude").foregroundStyle(Theme.soft), axis: .vertical)
+                    .lineLimit(1...7).face(.body).padding(.init(top: 12, leading: 16, bottom: 8, trailing: 16)).frame(minHeight: 44).accessibilityLabel("Prompt").focused($writing)
+                HStack(spacing: 6) {
+                    SetupChips(setup: session?.mode == .direct ? model.setup : nil, agents: model.agents, onAgent: { model.ask(agent: $0); writing = true }) { await model.change($0) }
+                    if session?.mode == .direct, session?.status == .working || session?.status == .needsYou {
+                        RoundButton(icon: Icon(.stop), label: "Stop Claude") { model.stop(id) }.transition(.opacity)
+                    }
+                    RoundButton(icon: Icon(.send), label: "Send prompt", tone: .main) {
+                        model.typed[id] = nil
+                        if session?.mode == .direct, Setup.isUsage(text) { return showUsage() }
+                        model.send(session: id, text, copy: session?.mode == .copy)
+                    }.disabled(!ready).keyboardShortcut(.return, modifiers: .command)
+                }
+            }
+            .padding(4).background(Theme.low, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .animation(Theme.bouncy, value: session?.status)
+            .animation(.easeOut(duration: 0.2), value: model.setup == nil)
+        }.padding(.init(top: 4, leading: 12, bottom: 10, trailing: 12))
+        .sheet(isPresented: $usage) { UsageSheet(session: id) }
+    }
+
+    private func showUsage() { writing = false; usage = true }
+
+    private var hint: String? {
+        guard let session else { return id == AppModel.new ? "Starting on your Mac" : model.mac == nil ? nil : "This session was closed on your Mac." }
+        if session.closed { return "This session is closed on your Mac. Your prompt opens it again, in the same conversation." }
+        if session.status == .waitingAtMac { return "Claude is waiting for an answer in the window where this session is open. Only your Mac can answer it." }
+        switch session.mode {
+        case .blocked: return session.note ?? "Claude is working in this session on your Mac. You can follow along here."
+        case .copy: return "Your next prompt starts a copy. The session on your Mac stays as it is."
+        case .direct: return nil
+        }
+    }
+}
+
+/// For a session that isn't connected. Its messages still arrive live, but a prompt could only go to a copy.
+private struct ReadOnly: View {
+    let note: String?, onCopy: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(note ?? "This session isn’t connected to your phone, so you can only follow it here.").face(.medium).foregroundStyle(Theme.soft)
+            Pill(text: "Continue in a copy", action: onCopy)
+        }
+        .padding(.init(top: 14, leading: 18, bottom: 14, trailing: 14)).frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.low, in: RoundedRectangle(cornerRadius: 24, style: .continuous)).padding(.init(top: 4, leading: 12, bottom: 10, trailing: 12))
+    }
+}

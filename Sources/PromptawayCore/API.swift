@@ -47,7 +47,15 @@ final class API {
             hub.messages(parts[1]) { result in self.reply(connection, result.map { ["items": Hub.object($0)] }) }
         case ("POST", "sessions", 1):
             guard let (text, receipt) = prompt(body) else { return bad(connection) }
-            reply(connection, hub.newSession(folder: body["folder"] as? String ?? "", text: text, receipt: receipt).map { ["session": $0] })
+            hub.newSession(folder: body["folder"] as? String ?? "", text: text, picks: picks(body), receipt: receipt) { result in self.reply(connection, result.map { ["session": $0] }) }
+        case ("GET", "usage", 1):
+            hub.usage(request.query["session"], details: request.query["details"] == "1") { result in self.reply(connection, result) }
+        case ("GET", "setup", 1):
+            hub.setup(folder: request.query["folder"] ?? "") { result in self.reply(connection, result) }
+        case ("POST", "sessions", 3) where parts[2] == "setup":
+            let picks = picks(body)
+            guard !picks.isEmpty else { return bad(connection) }
+            hub.change(parts[1], picks) { result in self.reply(connection, result) }
         case ("POST", "sessions", 3) where parts[2] == "prompt":
             guard let (text, receipt) = prompt(body) else { return bad(connection) }
             hub.prompt(parts[1], text: text, receipt: receipt, copy: body["copy"] as? Bool == true) { result in self.reply(connection, result.map { ["session": $0] }) }
@@ -59,6 +67,10 @@ final class API {
         default:
             connection.respond(404, json: ["error": "Not found"])
         }
+    }
+
+    private func picks(_ body: [String: Any]) -> Setup.Picks {
+        Setup.Picks(model: body["model"] as? String, effort: body["effort"] as? String, mode: body["mode"] as? String)
     }
 
     private func prompt(_ body: [String: Any]) -> (String, String)? {

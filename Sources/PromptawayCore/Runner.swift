@@ -3,6 +3,8 @@ import Foundation
 /// A live Claude conversation: one we started, or one shared with VS Code.
 protocol Conversation: AnyObject {
     var isWorking: Bool { get }
+    /// Its settings and agents.
+    var stream: ClaudeStream! { get }
     /// False when it certainly didn't arrive.
     func send(prompt: String) -> Bool
     func answer(_ requestId: String, _ response: [String: Any])
@@ -17,17 +19,29 @@ final class ClaudeStream {
         case ask(requestId: String, tool: String, input: [String: Any])
         case cancelAsk(requestId: String)
         case failed(String)
+        case setup          // the settings changed, or are known now
+        case agents
         case ended
     }
 
     private(set) var isWorking = false
     private(set) var lastActive = Date()
     var stopping = false
+    private(set) var setup = Setup()
+    private(set) var agents: [AgentRun] = []
+    private(set) var account: [String: Any] = [:]
+    /// A bridge from before this feature would never answer.
+    private(set) var tellsUsage = true
+    /// Agents can keep going after the turn ends, and closing Claude would stop them.
+    var isBusy: Bool { isWorking || agents.contains { $0.state == "working" } }
+    private var waiting: [String: (Result<[String: Any], HubError>) -> Void] = [:]
+    private var over = false
+    private let queue: DispatchQueue
     private var buffer = Data()
     private let onEvent: (Event) -> Void
     private let write: ([String: Any]) -> Void
 
-    init(write: @escaping ([String: Any]) -> Void, onEvent: @escaping (Event) -> Void) { self.write = write; self.onEvent = onEvent }
+    init(queue: DispatchQueue, write: @escaping ([String: Any]) -> Void, onEvent: @escaping (Event) -> Void) { self.queue = queue; self.write = write; self.onEvent = onEvent }
 
     func touch() { lastActive = Date() }
 
@@ -47,8 +61,99 @@ final class ClaudeStream {
         }
     }
 
+    // MARK: Settings
+
+    /// Asks a new process what it offers. This sends no prompt and uses none of the person's plan.
+    func begin() {
+        request(["subtype": "initialize"]) { [weak self] result in
+            guard let self, case .success(let reply) = result else { return }
+            learn(reply, mode: reply["current_permission_mode"])
+        }
+    }
+
+    private func learn(_ facts: [String: Any], mode: Any?) {
+        setup.learn(models: facts["models"] as? [[String: Any]] ?? [], agents: facts["agents"] as? [[String: Any]] ?? [])
+        account = facts["account"] as? [String: Any] ?? [:]
+        setup.learn(commands: facts["commands"] as? [[String: Any]] ?? [])
+        if let mode = mode as? String { setup.setMode(mode) }
+        refresh()
+    }
+
+    /// Reads the model and effort in use, whoever chose them.
+    private func refresh(then done: @escaping () -> Void = {}) {
+        request(["subtype": "get_settings"]) { [weak self] result in
+            guard let self else { return }
+            // The rest of the reply can hold the person's keys. Never keep or log it.
+            if case .success(let reply) = result, let applied = reply["applied"] as? [String: Any] { setup.apply(applied) }
+            onEvent(.setup)
+            done()
+        }
+    }
+
+    /// Costs nothing from the plan. The details read this Mac's recent sessions, which takes a few seconds.
+    func usage(details: Bool, done: @escaping (Result<Usage, HubError>) -> Void) {
+        request(["subtype": "get_usage", "skip_behaviors": !details], patience: 40) { [weak self] result in
+            done(result.map { Usage($0, account: self?.account ?? [:]) })
+        }
+    }
+
+    func change(_ picks: Setup.Picks, done: @escaping (Result<Void, HubError>) -> Void) {
+        var steps: [[String: Any]] = []
+        if let model = picks.model { steps.append(["subtype": "set_model", "model": model]) }
+        if let effort = picks.effort { steps.append(["subtype": "apply_flag_settings", "settings": ["effortLevel": effort]]) }
+        if let mode = picks.mode { steps.append(["subtype": "set_permission_mode", "mode": mode]) }
+        func next(_ rest: ArraySlice<[String: Any]>) {
+            guard let step = rest.first else { return refresh { done(.success(())) } }
+            request(step) { [weak self] result in
+                switch result {
+                case .success:
+                    if let mode = step["mode"] as? String { self?.setup.setMode(mode) }
+                    next(rest.dropFirst())
+                case .failure(let error): self?.refresh { done(.failure(error)) }      // an earlier step may have worked
+                }
+            }
+        }
+        next(steps[...])
+    }
+
+    private func request(_ body: [String: Any], patience: Double = 10, _ done: @escaping (Result<[String: Any], HubError>) -> Void) {
+        guard !over else { return done(.failure(HubError(503, "This session closed before the change was made."))) }
+        let id = "promptaway-\(UUID().uuidString)"
+        waiting[id] = done
+        write(["type": "control_request", "request_id": id, "request": body])
+        queue.asyncAfter(deadline: .now() + patience) { [weak self] in
+            self?.waiting.removeValue(forKey: id)?(.failure(HubError(504, "Claude didn't answer. Try again in a moment.")))
+        }
+    }
+
+    /// The process or the connection is gone.
+    func ended() {
+        over = true
+        let left = waiting
+        waiting = [:]
+        left.values.forEach { $0(.failure(HubError(503, "This session closed before the change was made."))) }
+        agents = []
+    }
+
     private func handle(_ row: [String: Any]) {
         switch row["type"] as? String {
+        case "control_response":
+            guard let reply = row["response"] as? [String: Any], let done = (reply["request_id"] as? String).flatMap({ waiting.removeValue(forKey: $0) }) else { return }
+            if reply["subtype"] as? String == "success" { done(.success(reply["response"] as? [String: Any] ?? [:])) }
+            else { done(.failure(HubError(409, "Claude didn't accept that change: \((reply["error"] as? String ?? "no reason given").clipped(200))"))) }
+        case "system":
+            if let mode = row["permissionMode"] as? String, setup.isKnown {
+                let before = setup
+                setup.setMode(mode)
+                if setup != before { onEvent(.setup) }
+            }
+            if row["subtype"] as? String == "commands_changed", let list = row["commands"] as? [[String: Any]] {
+                let before = setup
+                setup.learn(commands: list)
+                if setup.isKnown, setup != before { onEvent(.setup) }
+            }
+            if AgentRun.follow(row, &agents) { onEvent(.agents) }
+        case "bridge_setup": learn(row, mode: row["mode"])
         case "control_request":
             guard let id = row["request_id"] as? String, let request = row["request"] as? [String: Any] else { return }
             if request["subtype"] as? String == "can_use_tool" {
@@ -59,6 +164,12 @@ final class ClaudeStream {
         case "bridge_hello":
             setWorking(row["working"] as? Bool == true)
             (row["pending"] as? [[String: Any]])?.forEach(handle)
+            tellsUsage = row["usage"] as? Bool == true
+            if row["setup"] as? Bool != true {
+                // The bridge started before this feature existed, and it lives as long as its session.
+                setup = Setup(note: "To choose the model, effort and mode from your phone, reload this session's VS Code window once: press Cmd+Shift+P and choose Reload Window.")
+                onEvent(.setup)
+            }
         case "bridge_stopping": stopping = true
         case "control_cancel_request":
             if let id = row["request_id"] as? String { onEvent(.cancelAsk(requestId: id)) }
@@ -76,6 +187,7 @@ final class ClaudeStream {
                 onEvent(.failed((row["result"] as? String ?? "Claude stopped before finishing. Send your prompt again.").clipped(400)))
             }
             stopping = false
+            if AgentRun.settle(&agents) { onEvent(.agents) }
             setWorking(false)
         case "assistant":
             setWorking(true)
@@ -87,7 +199,10 @@ final class ClaudeStream {
 /// One `claude` process that Promptaway owns. Runs entirely on the hub's queue.
 final class Runner: Conversation {
     typealias Event = ClaudeStream.Event
-    enum Start { case new, resume, copy(of: String) }
+    enum Start {
+        case new, resume, copy(of: String)
+        case look       // no conversation: only reads what this Claude offers in this folder
+    }
 
     let sessionId: String
     var isWorking: Bool { stream.isWorking }
@@ -98,21 +213,25 @@ final class Runner: Conversation {
     private let process: Process
     private let input = Pipe(), output = Pipe(), errors = Pipe()
     private let onEvent: (Event) -> Void
-    private var stream: ClaudeStream!
+    private(set) var stream: ClaudeStream!
     private var errorTail = Data()
     private var closed = false
 
-    init?(cli: ClaudeCLI, sessionId: String, cwd: String, start: Start, queue: DispatchQueue, onEvent: @escaping (Event) -> Void) {
+    init?(cli: ClaudeCLI, sessionId: String, cwd: String, start: Start, picks: Setup.Picks? = nil, queue: DispatchQueue, onEvent: @escaping (Event) -> Void) {
         var arguments = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                          "--include-partial-messages", "--permission-prompt-tool", "stdio"]
         switch start {
         case .new: arguments += ["--session-id", sessionId]
         case .resume: arguments += ["--resume", sessionId]
         case .copy(let source): arguments += ["--resume", source, "--fork-session", "--session-id", sessionId]
+        case .look: arguments += ["--no-session-persistence", "--strict-mcp-config", "--settings", #"{"disableAllHooks":true}"#]
         }
+        if let model = picks?.model, model != "default" { arguments += ["--model", model] }
+        if let effort = picks?.effort { arguments += ["--effort", effort] }
+        if let mode = picks?.mode { arguments += ["--permission-mode", mode] }
         guard let process = cli.makeProcess(arguments, cwd: cwd) else { return nil }
         self.process = process; self.sessionId = sessionId; self.queue = queue; self.onEvent = onEvent
-        stream = ClaudeStream(write: { [weak self] in self?.write($0) }, onEvent: onEvent)
+        stream = ClaudeStream(queue: queue, write: { [weak self] in self?.write($0) }, onEvent: onEvent)
         process.standardInput = input
         process.standardOutput = output
         process.standardError = errors
@@ -134,6 +253,7 @@ final class Runner: Conversation {
             queue.asyncAfter(deadline: .now() + 0.2) { self?.ended(process.terminationStatus) }
         }
         do { try process.run() } catch { return nil }
+        stream.begin()
     }
 
     func send(prompt: String) -> Bool {
@@ -175,6 +295,7 @@ final class Runner: Conversation {
         }
         closed = true
         stream.setWorking(false)
+        stream.ended()
         onEvent(.ended)
     }
 }
