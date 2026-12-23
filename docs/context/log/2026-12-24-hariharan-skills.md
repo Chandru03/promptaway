@@ -14,5 +14,8 @@ Typing `/` on the phone shows their skills, as VS Code does. Then: `/usage` open
 ## Checks
 Mac 78, iPhone 53, `settings.py` 22, `shared_session.py` 37 and `integration.py` 36, all passed. Not run: `phone_ui.py`, Android. The fallbacks for sessions with an older bridge have no test of their own.
 
+## Old messages at the end of a chat
+Hariharan's screenshot showed messages from hours ago under the newest one. The conversation file was in order. On reconnecting, a phone loads the latest 80 messages, and older ones it still had were taken for new ones. Now they stay above, and after a gap of more than 80 they're dropped. Three new checks failed before the fix and pass now (iPhone 56). `phone_ui.py` couldn't run, because Playwright's browser isn't installed on this Mac. The page's reload code was run by itself instead.
+
 ## Next
 - Android and the phone page. `docs/API.md` has the fields. All the code is on `ios-app` now.

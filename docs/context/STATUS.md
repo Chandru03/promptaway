@@ -29,6 +29,7 @@ Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. 
 - Other people's Macs. The app isn't notarised.
 
 ## Known limits
+- **Android bug, for Chandru:** in a long conversation, coming back to the app can put old messages below the newest one. `Conversation.loaded` adds everything that isn't in the latest 80 at the end. The fix is written for the iPhone app and the phone page, see `Conversation.swift` and its three checks.
 - Model, effort, mode, agents, skills and plan usage aren't in the Android app or on the phone page yet. `docs/API.md` describes what they need. Hariharan's Mac has no Java, so Android can't be built there.
 - A session that was open in VS Code before the Mac app was updated can't have these changed until its window is reloaded. The phone says so.
 - If the phone is in the middle of a turn in a reopened session, opening it in VS Code at that moment isn't handled beyond VS Code's own warning.
