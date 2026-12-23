@@ -9,7 +9,7 @@ The Android app on iOS with the same design, installed on their own iPhone and n
 - The phone page offers "Open in the app" on iPhone and iPad too.
 
 ## What went wrong
-- The phone refused the app, because a free Apple account allows 3 apps on a phone and it had 3. Which one to remove is Hariharan's choice.
+- The phone refused the app, because a free Apple account allows 3 apps on a phone and it had 3. Hariharan chose one to remove, and the app is now installed. Removing an app from the Home Screen isn't enough. It must be deleted.
 
 ## Differences from Android
 - No half-open postures.
