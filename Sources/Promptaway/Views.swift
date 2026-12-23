@@ -290,6 +290,7 @@ struct SessionsPage: View {
         let sessions = model.state.snapshot.sessions
         LazyVStack(spacing: 3) {
             ForEach(model.approvals) { ApprovalCard(approval: $0).padding(.bottom, 8) }
+            if model.state.editor != .notInstalled { EditorCard().padding(.bottom, 10) }
             if sessions.isEmpty {
                 Text("No Claude Code sessions are open. Start one and it will appear here.").font(.text).foregroundStyle(Theme.soft).frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -298,6 +299,30 @@ struct SessionsPage: View {
                     .background(Theme.low, in: UnevenRoundedRectangle.group(first: index == 0, last: index == sessions.count - 1))
             }
         }
+    }
+}
+
+/// Sharing needs a change to VS Code's settings, so it's always the person's choice.
+struct EditorCard: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        let status = model.state.editor
+        let waiting = model.state.snapshot.sessions.contains { $0.promptMode != .direct }
+        HStack(alignment: .center, spacing: 14) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(status == .on ? "VS Code is connected" : "Use the same sessions on your phone").font(.heading).foregroundStyle(Theme.ink)
+                Text(status == .usedByAnotherApp ? "VS Code already starts Claude Code through another program, so Promptaway can't share its sessions." :
+                     status == .on ? (waiting ? "Some sessions were opened before you connected. Reload their VS Code window to use them on your phone." :
+                        "Prompts, replies and approvals stay in step on both.") :
+                        "Connect VS Code to keep prompts, replies and approvals in step on both. This adds one line to VS Code's settings. While it's on, Claude Code can't look at your open tabs or terminal by itself.")
+                    .font(.text).foregroundStyle(Theme.soft).fixedSize(horizontal: false, vertical: true)
+                if let problem = model.editorProblem { Text(problem).font(.text).foregroundStyle(Theme.bad).fixedSize(horizontal: false, vertical: true) }
+            }
+            Spacer(minLength: 0)
+            if status == .on { Button("Disconnect") { model.setSharesWithEditor(false) }.buttonStyle(PillStyle()) }
+            else if status == .off { Button("Connect") { model.setSharesWithEditor(true) }.buttonStyle(PillStyle(kind: .main)) }
+        }
+        .padding(14).background(Theme.low, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 }
 

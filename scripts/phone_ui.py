@@ -30,6 +30,7 @@ try:
     g.get_by_role("button",name="Pair phone").wait_for(); g.screenshot(path=S+"/1-pair.png"); g.get_by_role("button",name="Pair phone").click()
     row=g.locator(".row",has_text="weather-app").first; row.wait_for(timeout=20000); g.screenshot(path=S+"/2-home.png")
     print("rows",g.locator(".row").count()); row.click(); g.locator(".claude table").wait_for(); g.wait_for_timeout(300); g.screenshot(path=S+"/3-chat.png")
+    g.get_by_role("button",name="Continue in a copy").click()   # a copy is only ever made on request
     box=g.get_by_label("Prompt",exact=True); box.fill("Use Bash to run exactly: echo hello > greeting.txt"); g.get_by_label("Send prompt").click()
     g.locator(".ask").wait_for(timeout=40000); g.wait_for_timeout(500); g.screenshot(path=S+"/4-ask.png")
     g.get_by_role("button",name="Allow once").click(); g.locator("#halt").wait_for(state="hidden",timeout=40000)

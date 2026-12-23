@@ -29,7 +29,9 @@ Code changes follow the person's normal instructions. Prefer a branch and a pull
 - Build the app: `./scripts/build-app.sh`, result in `dist/Promptaway.app`
 - Quick checks: `swift build && .build/debug/PromptawayChecks`
 - End to end: `python3 scripts/integration.py` (spends a little of the person's Claude plan)
+- Session sharing with a stand-in editor: `python3 scripts/shared_session.py`
 - Phone page: `python3 scripts/phone_ui.py`
+- Android: `cd android && ./gradlew :app:testDebugUnitTest :app:assembleRelease` with JDK 17. The debug build installs beside the real app as "Promptaway test".
 - Mac screens as images: `./scripts/snapshots.sh`
 - Restart the installed copy after a build, if "Comes back by itself" is on: `launchctl kickstart -k gui/$(id -u)/com.promptaway.mac.agent`
 
@@ -38,13 +40,16 @@ XCTest and Swift Testing need full Xcode, so checks are a plain executable for n
 ## Where things are
 
 - `Sources/PromptawayCore`: everything except the interface. `Hub` owns all state on one serial queue. `Runner` is one `claude` process. `Transcript` is the only place that knows the conversation file format. `API` and `HTTPServer` serve phones.
+- `Sources/PromptawayBridge`: started by VS Code, once per conversation. `SharedSession` is the app's end of it, and `EditorSetup` edits VS Code's setting.
+- `android/`: the Android app. `AppModel.kt` holds the state, and `Conversation.kt` is a pure reducer.
 - `Sources/Promptaway`: the SwiftUI menu bar app. Colours and motion are in `Theme.swift`.
 - `web/`: the phone page. Plain HTML, CSS and JavaScript with no build step. Colours match `Theme.swift`.
 
 ## Rules that protect people
 
 - Never read or store Claude credentials, and never modify the `claude` binary.
-- Never send a prompt into a session that's open elsewhere. Continue in a copy.
+- Never start a second `claude` on a conversation that's open elsewhere. Join it through the bridge, or make a copy if the person asks for one.
+- VS Code must keep working if Promptaway quits, hangs or is deleted.
 - Never read a whole conversation file. They can exceed 1 GB.
 - Every prompt carries an id, and the Mac must ignore repeats.
 - Approvals show the full request. If text is cut, say how much.

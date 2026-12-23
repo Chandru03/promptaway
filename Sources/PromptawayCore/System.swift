@@ -24,7 +24,7 @@ public struct Addresses: Equatable, Sendable {
         return pick(from: found)
     }
 
-    /// Other VPNs, such as NordVPN, also use 100.64.0.0/10. Only Tailscale also has an address
+    /// Other VPNs, such as ExpressVPN, also use 100.64.0.0/10. Only Tailscale also has an address
     /// in its own IPv6 range, so require both on the same interface.
     static func pick(from found: [(name: String, address: String)]) -> Addresses {
         let tailscale = Set(found.filter { $0.address.lowercased().hasPrefix("fd7a:115c:a1e0:") }.map(\.name))

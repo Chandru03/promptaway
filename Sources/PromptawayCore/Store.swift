@@ -18,6 +18,7 @@ public final class Store {
     }
 
     var state = State()
+    let folder: URL
     private let file: URL
 
     public static var defaultFolder: URL {
@@ -27,6 +28,7 @@ public final class Store {
 
     public init(folder: URL = Store.defaultFolder) {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        self.folder = folder
         file = folder.appendingPathComponent("state.json")
         guard let data = try? Data(contentsOf: file) else { return }
         if let saved = try? JSONDecoder().decode(State.self, from: data) { state = saved }

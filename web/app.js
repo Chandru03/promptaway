@@ -36,7 +36,7 @@ const outbox = {
       for (const entry of this.all()) {
         if (entry.failed) continue;
         const path = entry.session ? `/api/sessions/${entry.session}/prompt` : '/api/sessions';
-        const result = await call(path, { text: entry.text, id: entry.id, folder: entry.folder });
+        const result = await call(path, { text: entry.text, id: entry.id, folder: entry.folder, copy: entry.copy });
         if (result.offline) break;
         if (result.error) { this.save(this.all().map((e) => (e.id === entry.id ? { ...e, failed: result.error } : e))); render(); continue; }
         this.remove(entry.id);
@@ -182,6 +182,7 @@ function merge(more) {
 }
 
 const session = () => state?.sessions.find((s) => s.id === current);
+const copying = new Set();   // sessions the person chose to continue in a copy
 function renderChat() {
   show('chat');
   const s = session(), root = $('chat');
@@ -192,7 +193,8 @@ function renderChat() {
       el('header', { class: 'bar' }, el('button', { class: 'icon', 'aria-label': 'All sessions', onclick: () => history.back() }, icon(ICONS.back)),
         el('div', {}, el('h1', { id: 'title' }), el('p', { id: 'where' }))),
       el('div', { class: 'log', id: 'log' }), el('div', { id: 'asks' }),
-      el('div', { class: 'composer' }, el('p', { class: 'hint', id: 'hint' }), el('div', { class: 'field' }, box,
+      el('div', { class: 'composer' }, el('p', { class: 'hint', id: 'hint' }),
+        el('button', { class: 'button', id: 'copy', onclick: () => { copying.add(current); render(); } }, 'Continue in a copy'), el('div', { class: 'field' }, box,
         el('button', { class: 'round halt', id: 'halt', 'aria-label': 'Stop Claude', onclick: halt }, icon(ICONS.stop)),
         el('button', { class: 'round', id: 'send', 'aria-label': 'Send prompt', onclick: send }, icon(ICONS.send)))));
   }
@@ -200,8 +202,11 @@ function renderChat() {
   $('where').textContent = s ? s.path : '';
   const hint = !s ? (current === 'new' ? 'Starting on your Mac' : 'This session was closed on your Mac.')
     : s.status === 'waitingAtMac' ? 'Claude is waiting for an answer in the window where this session is open. Only your Mac can answer it.'
-    : s.promptMode === 'blocked' ? 'Claude is working in this session on your Mac. You can prompt it when it finishes.'
-    : s.promptMode === 'copy' ? 'This session is open on your Mac. Your prompt continues in a copy, and the original stays as it is.' : '';
+    : s.promptMode === 'blocked' ? 'Claude is working in this session on your Mac. You can follow along here.'
+    : s.promptMode === 'copy' ? (copying.has(current) ? 'Your next prompt starts a copy. The session on your Mac stays as it is.'
+      : 'You can follow this session here. To prompt it too, connect VS Code in Promptaway on your Mac, then reload the VS Code window.') : '';
+  const locked = s?.promptMode === 'copy' && !copying.has(current);
+  document.querySelector('.field').hidden = locked; $('copy').hidden = !locked;
   $('hint').textContent = hint; $('hint').hidden = !hint;
   buttons(); renderAsks(); renderLog();
 }
@@ -215,7 +220,7 @@ function send() {
   const box = document.querySelector('.field textarea'), text = box.value.trim();
   if (!text || $('send').disabled) return;
   box.value = ''; grow(box);
-  outbox.add({ id: uid(), session: current, text });
+  outbox.add({ id: uid(), session: current, text, copy: session()?.promptMode === 'copy' });
   render(); renderLog(true);
 }
 async function halt() { const r = await call(`/api/sessions/${current}/stop`, {}); if (r.error) toast(r.error); }
@@ -379,8 +384,11 @@ function gate() {
     if (result.error) { go.disabled = false; if (!result.offline) history.replaceState(null, '', '/'); toast(result.error); return; }
     history.replaceState(null, '', '/'); $('gate').hidden = true; probe();
   } }, 'Pair phone');
+  // On Android the app can take over, and it's the better place to be.
+  const app = /Android/.test(navigator.userAgent) && el('a', { class: 'button main', href: `promptaway://pair?link=${encodeURIComponent(location.href)}` }, 'Open in the app');
+  if (app) go.className = 'button';
   $('gate').replaceChildren(panes({ awake: true, power: true, restart: true, reachable: true }), el('h1', {}, 'Pair this phone'),
-    el('p', {}, 'This phone will be able to read your Claude Code sessions and run prompts on your Mac. You can remove it on the Mac at any time.'), name, go);
+    el('p', {}, 'This phone will be able to read your Claude Code sessions and run prompts on your Mac. You can remove it on the Mac at any time.'), ...[app, name, go].filter(Boolean));
 }
 
 (async () => {

@@ -1,8 +1,15 @@
 import Foundation
 
-/// One `claude` process that Promptaway owns. Runs entirely on the hub's queue.
-final class Runner {
-    enum Start { case new, resume, copy(of: String) }
+/// A live Claude conversation: one we started, or one shared with VS Code.
+protocol Conversation: AnyObject {
+    var isWorking: Bool { get }
+    func send(prompt: String)
+    func answer(_ requestId: String, _ response: [String: Any])
+    func interrupt()
+}
+
+/// Turns Claude's output into events. The hub's queue only.
+final class ClaudeStream {
     enum Event {
         case working(Bool)
         case draft(reset: Bool, text: String)
@@ -12,89 +19,25 @@ final class Runner {
         case ended
     }
 
-    let sessionId: String
     private(set) var isWorking = false
     private(set) var lastActive = Date()
-    var pid: Int32 { process.processIdentifier }
-
-    private let queue: DispatchQueue
-    private let process: Process
-    private let input = Pipe(), output = Pipe(), errors = Pipe()
+    var stopping = false
+    private var buffer = Data()
     private let onEvent: (Event) -> Void
-    private var buffer = Data(), errorTail = Data()
-    private var stopping = false, closed = false
+    private let write: ([String: Any]) -> Void
 
-    init?(cli: ClaudeCLI, sessionId: String, cwd: String, start: Start, queue: DispatchQueue, onEvent: @escaping (Event) -> Void) {
-        var arguments = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-                         "--include-partial-messages", "--permission-prompt-tool", "stdio"]
-        switch start {
-        case .new: arguments += ["--session-id", sessionId]
-        case .resume: arguments += ["--resume", sessionId]
-        case .copy(let source): arguments += ["--resume", source, "--fork-session", "--session-id", sessionId]
-        }
-        guard let process = cli.makeProcess(arguments, cwd: cwd) else { return nil }
-        self.process = process; self.sessionId = sessionId; self.queue = queue; self.onEvent = onEvent
-        process.standardInput = input
-        process.standardOutput = output
-        process.standardError = errors
-        output.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            if data.isEmpty { handle.readabilityHandler = nil }
-            queue.async { self?.received(data) }
-        }
-        errors.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            if data.isEmpty { handle.readabilityHandler = nil; return }
-            queue.async {
-                guard let self else { return }
-                self.errorTail = Data((self.errorTail + data).suffix(1500))
-            }
-        }
-        process.terminationHandler = { [weak self] process in
-            // Give the last output a moment to arrive before reporting the end.
-            queue.asyncAfter(deadline: .now() + 0.2) { self?.ended(process.terminationStatus) }
-        }
-        do { try process.run() } catch { return nil }
-    }
+    init(write: @escaping ([String: Any]) -> Void, onEvent: @escaping (Event) -> Void) { self.write = write; self.onEvent = onEvent }
 
-    func send(prompt: String) {
-        setWorking(true)
-        write(["type": "user", "message": ["role": "user", "content": prompt]])
-    }
+    func touch() { lastActive = Date() }
 
-    func answer(_ requestId: String, _ response: [String: Any]) {
-        write(["type": "control_response", "response": ["subtype": "success", "request_id": requestId, "response": response]])
-    }
-
-    func interrupt() {
-        stopping = true
-        write(["type": "control_request", "request_id": UUID().uuidString, "request": ["subtype": "interrupt"]])
-    }
-
-    /// Closing input lets Claude finish writing and exit cleanly.
-    func finish() {
-        guard !closed else { return }
-        closed = true
-        try? input.fileHandleForWriting.close()
-        let process = process
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5) { if process.isRunning { process.terminate() } }
-    }
-
-    private func write(_ object: [String: Any]) {
-        guard !closed, var data = try? JSONSerialization.data(withJSONObject: object) else { return }
-        data.append(10)
-        lastActive = Date()
-        do { try input.fileHandleForWriting.write(contentsOf: data) } catch { log("write to claude failed") }
-    }
-
-    private func setWorking(_ value: Bool) {
+    func setWorking(_ value: Bool) {
         lastActive = Date()
         guard value != isWorking else { return }
         isWorking = value
         onEvent(.working(value))
     }
 
-    private func received(_ data: Data) {
+    func received(_ data: Data) {
         buffer.append(data)
         while let newline = buffer.firstIndex(of: 10) {
             let line = Data(buffer[buffer.startIndex..<newline])
@@ -112,6 +55,10 @@ final class Runner {
             } else {
                 write(["type": "control_response", "response": ["subtype": "error", "request_id": id, "error": "Not supported by Promptaway"]])
             }
+        case "bridge_hello":
+            setWorking(row["working"] as? Bool == true)
+            (row["pending"] as? [[String: Any]])?.forEach(handle)
+        case "bridge_stopping": stopping = true
         case "control_cancel_request":
             if let id = row["request_id"] as? String { onEvent(.cancelAsk(requestId: id)) }
         case "stream_event":
@@ -134,14 +81,97 @@ final class Runner {
         default: break
         }
     }
+}
+
+/// One `claude` process that Promptaway owns. Runs entirely on the hub's queue.
+final class Runner: Conversation {
+    typealias Event = ClaudeStream.Event
+    enum Start { case new, resume, copy(of: String) }
+
+    let sessionId: String
+    var isWorking: Bool { stream.isWorking }
+    var lastActive: Date { stream.lastActive }
+    var pid: Int32 { process.processIdentifier }
+
+    private let queue: DispatchQueue
+    private let process: Process
+    private let input = Pipe(), output = Pipe(), errors = Pipe()
+    private let onEvent: (Event) -> Void
+    private var stream: ClaudeStream!
+    private var errorTail = Data()
+    private var closed = false
+
+    init?(cli: ClaudeCLI, sessionId: String, cwd: String, start: Start, queue: DispatchQueue, onEvent: @escaping (Event) -> Void) {
+        var arguments = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                         "--include-partial-messages", "--permission-prompt-tool", "stdio"]
+        switch start {
+        case .new: arguments += ["--session-id", sessionId]
+        case .resume: arguments += ["--resume", sessionId]
+        case .copy(let source): arguments += ["--resume", source, "--fork-session", "--session-id", sessionId]
+        }
+        guard let process = cli.makeProcess(arguments, cwd: cwd) else { return nil }
+        self.process = process; self.sessionId = sessionId; self.queue = queue; self.onEvent = onEvent
+        stream = ClaudeStream(write: { [weak self] in self?.write($0) }, onEvent: onEvent)
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = errors
+        output.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            if data.isEmpty { handle.readabilityHandler = nil }
+            queue.async { self?.stream.received(data) }
+        }
+        errors.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            if data.isEmpty { handle.readabilityHandler = nil; return }
+            queue.async {
+                guard let self else { return }
+                self.errorTail = Data((self.errorTail + data).suffix(1500))
+            }
+        }
+        process.terminationHandler = { [weak self] process in
+            // Give the last output a moment to arrive before reporting the end.
+            queue.asyncAfter(deadline: .now() + 0.2) { self?.ended(process.terminationStatus) }
+        }
+        do { try process.run() } catch { return nil }
+    }
+
+    func send(prompt: String) {
+        stream.setWorking(true)
+        write(["type": "user", "message": ["role": "user", "content": prompt]])
+    }
+
+    func answer(_ requestId: String, _ response: [String: Any]) {
+        write(["type": "control_response", "response": ["subtype": "success", "request_id": requestId, "response": response]])
+    }
+
+    func interrupt() {
+        stream.stopping = true
+        write(["type": "control_request", "request_id": UUID().uuidString, "request": ["subtype": "interrupt"]])
+    }
+
+    /// Closing input lets Claude finish writing and exit cleanly.
+    func finish() {
+        guard !closed else { return }
+        closed = true
+        try? input.fileHandleForWriting.close()
+        let process = process
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5) { if process.isRunning { process.terminate() } }
+    }
+
+    private func write(_ object: [String: Any]) {
+        guard !closed, var data = try? JSONSerialization.data(withJSONObject: object) else { return }
+        data.append(10)
+        stream.touch()
+        do { try input.fileHandleForWriting.write(contentsOf: data) } catch { log("write to claude failed") }
+    }
 
     private func ended(_ status: Int32) {
         if isWorking {
             let reason = String(decoding: errorTail, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             onEvent(.failed(reason.isEmpty ? "Claude closed unexpectedly (code \(status)). Send your prompt again." : String(reason.suffix(400))))
         }
-        isWorking = false
         closed = true
+        stream.setWorking(false)
         onEvent(.ended)
     }
 }

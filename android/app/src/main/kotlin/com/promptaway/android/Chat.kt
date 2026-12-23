@@ -1,0 +1,341 @@
+package com.promptaway.android
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+/** [hinge] is the hinge's position in the window when the phone stands half open on a table. */
+@Composable
+fun Chat(model: AppModel, id: String, onBack: (() -> Unit)?, modifier: Modifier = Modifier, hinge: Int? = null) {
+    val session = model.mac?.sessions?.firstOrNull { it.id == id }
+    val approval = model.mac?.approvals?.firstOrNull { it.sessionId == id }
+    var top by remember { mutableStateOf(0) }
+    Column(modifier.widthIn(max = 760.dp).fillMaxSize().onGloballyPositioned { top = it.positionInWindow().y.toInt() }) {
+        val upper = if (hinge != null) Modifier.height(with(LocalDensity.current) { (hinge - top).coerceAtLeast(0).toDp() }) else Modifier.weight(1f)
+        Column(upper) {
+            Row(Modifier.fillMaxWidth().padding(if (onBack != null) 4.dp else 20.dp, 6.dp, 16.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (onBack != null) IconButton(onBack) { Icon(painterResource(R.drawable.back), "All sessions") }
+                Column {
+                    Text(session?.title ?: if (id == AppModel.NEW) "New session" else "Session closed", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                    if (session != null) Text(session.path, color = palette.soft, maxLines = 1, overflow = TextOverflow.StartEllipsis, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            Log(model, id, session, Modifier.weight(1f))
+        }
+        Column(if (hinge != null) Modifier.weight(1f) else Modifier, Arrangement.Bottom) {
+            AnimatedContent(approval, if (hinge != null) Modifier.weight(1f) else Modifier, label = "ask", contentKey = { it?.id }, contentAlignment = Alignment.BottomCenter,
+                transitionSpec = { (slideInVertically(bouncy()) { it / 3 } + fadeIn()) togetherWith fadeOut() }) {
+                if (it != null) AskCard(model, it, Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) else Spacer(Modifier.fillMaxWidth())
+            }
+            Composer(model, id, session)
+        }
+    }
+}
+
+@Composable
+private fun Log(model: AppModel, id: String, session: Session?, modifier: Modifier) {
+    val talk = model.talk
+    val waiting = model.unsent.filter { it.session == id || (it.session == null && id == AppModel.NEW) }
+    // Newest first and laid out from the bottom, so the end stays in view without any scrolling code.
+    val rows = remember(talk) { talk.rows.asReversed() }
+    val list = remember(id) { LazyListState() }
+    // Lists hold their place when something is added, which would leave a new message just out of view.
+    // So follow the end, unless the person has scrolled up to read. Their own prompt always shows.
+    val newest = Triple(waiting.size, rows.firstOrNull()?.key, session?.status)
+    val before = remember(id) { arrayOf(newest) }
+    SideEffect {
+        if (before[0] != newest) {
+            val sent = waiting.size > before[0].first
+            before[0] = newest
+            if (sent || (list.firstVisibleItemIndex <= 1 && !list.isScrollInProgress)) list.requestScrollToItem(0)
+        }
+    }
+    LazyColumn(modifier.fillMaxWidth(), list, PaddingValues(18.dp, 12.dp), reverseLayout = true, verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom)) {
+        if (session?.status == Status.Working && !talk.isWriting) item("working") {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                StatusMark(Status.Working)
+                Text("Claude is working", color = palette.soft, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        session?.error?.let { item("error") { Text(it, Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(palette.badTint).padding(14.dp, 10.dp), color = palette.bad) } }
+        items(waiting.asReversed(), { it.id }) { UnsentBubble(model, it) }
+        items(rows, { it.key }, { it::class }) { row ->
+            when (row) {
+                is Line.Me -> Bubble { SelectionContainer { Text(row.text, color = palette.onTint) } }
+                is Line.Claude -> SelectionContainer { Blocks(row.blocks) }
+                is Line.Step -> Step(row)
+                is Line.Note -> Text(row.text, Modifier.fillMaxWidth(), color = palette.soft, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        if (rows.isEmpty() && waiting.isEmpty()) item("empty") {
+            Text(if (model.loading) "Loading messages" else "Messages will appear here.", Modifier.fillMaxWidth(), color = palette.soft, textAlign = TextAlign.Center)
+        }
+    }
+}
+
+@Composable
+private fun Bubble(faded: Boolean = false, content: @Composable () -> Unit) = Box(Modifier.fillMaxWidth().padding(start = 48.dp), Alignment.CenterEnd) {
+    Column(Modifier.clip(RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp)).background(palette.duskTint.copy(alpha = if (faded) 0.6f else 1f)).padding(16.dp, 10.dp)) { content() }
+}
+
+@Composable
+private fun UnsentBubble(model: AppModel, entry: Unsent) = Bubble(faded = true) {
+    Text(entry.text, color = palette.onTint)
+    Text(when { entry.failed != null -> "Not sent. ${entry.failed}"; model.online -> "Sending"; else -> "Will send when your Mac is back" },
+        color = palette.onTint.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall)
+    if (entry.failed != null) Row(Modifier.padding(top = 8.dp), Arrangement.spacedBy(8.dp)) {
+        Pill("Try again", tone = Tone.Plain) { model.retry(entry.id) }
+        Pill("Remove", tone = Tone.Plain) { model.discard(entry.id) }
+    }
+}
+
+@Composable
+private fun Step(row: Line.Step) {
+    var open by rememberSaveable(row.key) { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClickLabel = if (open) "Hide details" else "Show details") { open = !open }.animateContentSize(bouncy()).padding(vertical = 5.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(if (row.failed) "${row.tool} failed" else row.tool, color = if (row.failed) palette.bad else palette.ink, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+            Text(row.text, color = palette.soft, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+        }
+        if (open) SelectionContainer {
+            Text(row.text + if (row.result.isNullOrEmpty()) "" else "\n\n${row.result}",
+                Modifier.padding(top = 6.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(palette.low).padding(14.dp, 10.dp), style = Mono)
+        }
+    }
+}
+
+// Markdown
+
+@Composable
+private fun styled(spans: List<Span>): AnnotatedString {
+    val p = palette
+    return remember(spans, p) {
+        buildAnnotatedString {
+            for (span in spans) {
+                val style = SpanStyle(fontWeight = if (span.bold) FontWeight.Bold else null, fontFamily = if (span.code) FontFamily.Monospace else null,
+                    fontSize = if (span.code) 14.sp else androidx.compose.ui.unit.TextUnit.Unspecified, background = if (span.code) p.low else Color.Unspecified)
+                if (span.link != null) withLink(LinkAnnotation.Url(span.link, TextLinkStyles(SpanStyle(color = p.dusk, textDecoration = TextDecoration.Underline)))) { append(span.text) }
+                else withStyle(style) { append(span.text) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Blocks(blocks: List<Block>) = Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(9.dp)) {
+    blocks.forEach { block ->
+        when (block) {
+            is Block.Paragraph -> Text(styled(block.spans))
+            is Block.Heading -> Text(styled(block.spans), Modifier.padding(top = 6.dp), style = MaterialTheme.typography.titleMedium)
+            is Block.Code -> Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(palette.low).horizontalScroll(rememberScrollState()).padding(16.dp, 12.dp)) { Text(block.text, softWrap = false, style = Mono) }
+            is Block.Point -> Row(Modifier.padding(start = (block.depth * 18).dp)) {
+                Text(block.marker, Modifier.widthIn(min = 22.dp).padding(end = 6.dp), color = palette.soft)
+                Text(styled(block.spans))
+            }
+            is Block.Table -> Grid(block)
+        }
+    }
+}
+
+@Composable
+private fun Grid(table: Block.Table) = Column(Modifier.horizontalScroll(rememberScrollState())) {
+    // Column widths follow the longest cell, within reason.
+    val columns = table.rows.maxOf { it.size }
+    val widths = remember(table) { List(columns) { c -> (table.rows.maxOf { row -> row.getOrNull(c)?.sumOf { it.text.length } ?: 0 } * 8 + 20).coerceIn(64, 240) } }
+    table.rows.forEachIndexed { index, row ->
+        Row(Modifier.padding(vertical = 5.dp)) {
+            row.forEachIndexed { c, cell -> Text(styled(cell), Modifier.width(widths[c].dp).padding(end = 12.dp), fontWeight = if (index == 0) FontWeight.Bold else null, style = MaterialTheme.typography.bodyMedium) }
+        }
+        Box(Modifier.width(widths.sum().dp).height(1.dp).background(palette.line))
+    }
+}
+
+// Answering Claude
+
+@Composable
+fun AskCard(model: AppModel, approval: Approval, modifier: Modifier = Modifier, showSession: Boolean = false) {
+    val p = palette
+    val haptics = LocalHapticFeedback.current
+    var busy by remember(approval.id) { mutableStateOf(false) }
+    val answers = remember(approval.id) { mutableStateMapOf<Int, String>() }
+    fun reply(allow: Boolean, given: Map<String, String>? = null) {
+        busy = true
+        haptics.performHapticFeedback(if (allow) HapticFeedbackType.Confirm else HapticFeedbackType.Reject)
+        model.answer(approval, allow, given) { busy = false }
+    }
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(p.lampTint).padding(18.dp), Arrangement.spacedBy(10.dp)) {
+        androidx.compose.runtime.CompositionLocalProvider(LocalContentColor provides p.onLamp) {
+            Text(when {
+                approval.questions != null -> "Claude has a question"
+                approval.tool == "ExitPlanMode" -> "Claude has a plan ready"
+                approval.tool == "Bash" -> "Run this command on your Mac?"
+                else -> "Allow ${approval.tool}?"
+            }, style = MaterialTheme.typography.titleMedium)
+            if (showSession) Text("${approval.sessionTitle}, ${approval.project}", Modifier.clickable { model.open(approval.sessionId) }, style = MaterialTheme.typography.bodyMedium)
+            Column(Modifier.weight(1f, fill = false).heightIn(max = 300.dp).clipToBounds().verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+                if (approval.questions == null) SelectionContainer {
+                    Text(approval.detail, Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(p.surface).padding(14.dp, 12.dp), color = p.ink, style = Mono)
+                } else approval.questions.forEachIndexed { index, question -> QuestionFields(question) { answers[index] = it } }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                val questions = approval.questions
+                Pill(if (questions != null) "Skip" else "Deny", Modifier.weight(1f), Tone.Plain, !busy) { reply(false) }
+                if (questions != null) Pill("Send answer", Modifier.weight(1f), Tone.Lamp, !busy && questions.indices.all { !answers[it].isNullOrBlank() }) {
+                    reply(true, questions.withIndex().associate { (i, q) -> q.text to answers.getValue(i) })
+                } else Pill("Allow once", Modifier.weight(1f), Tone.Lamp, !busy) { reply(true) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuestionFields(question: Question, onAnswer: (String) -> Unit) {
+    val picked = remember(question) { mutableStateMapOf<String, Boolean>() }
+    var own by remember(question) { mutableStateOf("") }
+    fun report() = onAnswer(own.trim().ifEmpty { question.choices.map { it.label }.filter { picked[it] == true }.joinToString(", ") })
+    Text(question.text, fontWeight = FontWeight.SemiBold)
+    question.choices.forEach { choice ->
+        val on = picked[choice.label] == true
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(palette.surface).clickable {
+            if (!question.many) picked.clear()
+            picked[choice.label] = if (question.many) !on else true
+            own = ""
+            report()
+        }.heightIn(min = 52.dp).padding(14.dp, 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+            if (question.many) Checkbox(on, null) else RadioButton(on, null)
+            Column {
+                Text(choice.label, color = palette.ink)
+                choice.description?.let { Text(it, color = palette.soft, style = MaterialTheme.typography.bodySmall) }
+            }
+        }
+    }
+    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(palette.surface).padding(14.dp, 15.dp)) {
+        if (own.isEmpty()) Text("Something else", color = palette.soft)
+        BasicTextField(own, { own = it; if (it.isNotBlank()) picked.clear(); report() }, Modifier.fillMaxWidth().semantics { contentDescription = "Your own answer" },
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = palette.ink), cursorBrush = SolidColor(palette.dusk))
+    }
+}
+
+@Composable
+private fun Composer(model: AppModel, id: String, session: Session?) {
+    val p = palette
+    val text = model.typed[id].orEmpty()
+    val blocked = session == null || session.mode == PromptMode.Blocked
+    val hint = when {
+        session == null -> if (id == AppModel.NEW) "Starting on your Mac" else if (model.mac == null) null else "This session was closed on your Mac."
+        session.status == Status.WaitingAtMac -> "Claude is waiting for an answer in the window where this session is open. Only your Mac can answer it."
+        session.mode == PromptMode.Blocked -> "Claude is working in this session on your Mac. You can follow along here."
+        session.mode == PromptMode.Copy -> "Your next prompt starts a copy. The session on your Mac stays as it is."
+        else -> null
+    }
+    fun send() {
+        if (blocked || text.isBlank()) return
+        model.typed.remove(id)
+        model.send(id, null, text, copy = session?.mode == PromptMode.Copy)
+    }
+    if (session?.mode == PromptMode.Copy && model.copying[id] != true) return ReadOnly { model.copying[id] = true }
+    Column(Modifier.padding(12.dp, 4.dp, 12.dp, 10.dp)) {
+        if (hint != null) Text(hint, Modifier.padding(12.dp, 0.dp, 12.dp, 8.dp), color = p.soft, style = MaterialTheme.typography.bodySmall)
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(p.low).padding(4.dp), Arrangement.spacedBy(6.dp), Alignment.Bottom) {
+            Box(Modifier.weight(1f).heightIn(min = 48.dp).padding(16.dp, 12.dp, 4.dp, 12.dp), Alignment.CenterStart) {
+                if (text.isEmpty()) Text("Ask Claude", color = p.soft)
+                BasicTextField(text, { model.typed[id] = it }, Modifier.fillMaxWidth().semantics { contentDescription = "Prompt" }.onPreviewKeyEvent {
+                    if (it.key == Key.Enter && it.isCtrlPressed) { if (it.type == KeyEventType.KeyDown) send(); true } else false
+                }, textStyle = MaterialTheme.typography.bodyLarge.copy(color = p.ink), cursorBrush = SolidColor(p.dusk), maxLines = 7)
+            }
+            AnimatedVisibility(session?.mode == PromptMode.Direct && (session.status == Status.Working || session.status == Status.NeedsYou), enter = fadeIn(), exit = fadeOut()) {
+                Pressable({ model.stop(id) }, p.high, p.ink, Modifier.size(48.dp)) { Icon(painterResource(R.drawable.stop), "Stop Claude", Modifier.size(22.dp)) }
+            }
+            Pressable(::send, p.dusk, p.onDusk, Modifier.size(48.dp), enabled = !blocked && text.isNotBlank()) { Icon(painterResource(R.drawable.send), "Send prompt", Modifier.size(22.dp)) }
+        }
+    }
+}
+
+/** For a session that isn't connected. Its messages still arrive live, but a prompt could only go to a copy. */
+@Composable
+private fun ReadOnly(onCopy: () -> Unit) {
+    val p = palette
+    Column(Modifier.padding(12.dp, 4.dp, 12.dp, 10.dp).fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(p.low).padding(18.dp, 14.dp, 14.dp, 14.dp), Arrangement.spacedBy(12.dp)) {
+        Text("You can follow this session here. To prompt it too, connect VS Code in Promptaway on your Mac, then reload the VS Code window.",
+            color = p.soft, style = MaterialTheme.typography.bodyMedium)
+        Pill("Continue in a copy", onClick = onCopy)
+    }
+}

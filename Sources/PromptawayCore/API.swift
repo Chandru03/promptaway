@@ -50,7 +50,7 @@ final class API {
             reply(connection, hub.newSession(folder: body["folder"] as? String ?? "", text: text, receipt: receipt).map { ["session": $0] })
         case ("POST", "sessions", 3) where parts[2] == "prompt":
             guard let (text, receipt) = prompt(body) else { return bad(connection) }
-            reply(connection, hub.prompt(parts[1], text: text, receipt: receipt).map { ["session": $0] })
+            reply(connection, hub.prompt(parts[1], text: text, receipt: receipt, copy: body["copy"] as? Bool == true).map { ["session": $0] })
         case ("POST", "sessions", 3) where parts[2] == "stop":
             reply(connection, hub.stop(parts[1]).map { ["ok": true] })
         case ("POST", "approvals", 2):

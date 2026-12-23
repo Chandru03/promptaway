@@ -1,0 +1,69 @@
+package com.promptaway.android
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class Pairing(val host: String, val port: Int, val token: String)
+
+/** A prompt waits here until the Mac confirms it. Its id stops a retry from running twice. */
+data class Unsent(val id: String, val session: String?, val folder: String?, val text: String, val failed: String? = null, val copy: Boolean = false)
+
+class Storage(context: Context) {
+    private val prefs = context.getSharedPreferences("promptaway", Context.MODE_PRIVATE)
+
+    var pairing: Pairing?
+        get() {
+            val host = prefs.getString("host", null) ?: return null
+            val token = prefs.getString("token", null)?.let(::decrypt) ?: return null
+            return Pairing(host, prefs.getInt("port", 4587), token)
+        }
+        set(value) = prefs.edit().apply {
+            if (value == null) clear() else putString("host", value.host).putInt("port", value.port).putString("token", encrypt(value.token))
+        }.apply()
+
+    var unsent: List<Unsent>
+        get() = runCatching {
+            val array = JSONArray(prefs.getString("unsent", "[]"))
+            List(array.length()) { array.getJSONObject(it) }.map { o ->
+                fun text(key: String) = if (o.isNull(key)) null else o.getString(key)
+                Unsent(o.getString("id"), text("session"), text("folder"), o.getString("text"), text("failed"), o.optBoolean("copy"))
+            }
+        }.getOrDefault(emptyList())
+        set(value) {
+            val array = JSONArray(value.map { JSONObject().put("id", it.id).put("session", it.session).put("folder", it.folder).put("text", it.text).put("failed", it.failed).put("copy", it.copy) })
+            prefs.edit().putString("unsent", array.toString()).apply()
+        }
+
+    // The pairing token can run prompts on the Mac, so its key never leaves the phone's secure hardware.
+    private fun key(): SecretKey {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getKey("pairing", null) as? SecretKey)?.let { return it }
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+            init(KeyGenParameterSpec.Builder("pairing", KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
+            generateKey()
+        }
+    }
+
+    private fun encrypt(text: String): String = Cipher.getInstance("AES/GCM/NoPadding").run {
+        init(Cipher.ENCRYPT_MODE, key())
+        Base64.encodeToString(iv + doFinal(text.toByteArray()), Base64.NO_WRAP)
+    }
+
+    private fun decrypt(text: String): String? = runCatching {
+        val bytes = Base64.decode(text, Base64.NO_WRAP)
+        Cipher.getInstance("AES/GCM/NoPadding").run {
+            init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes, 0, 12))
+            String(doFinal(bytes, 12, bytes.size - 12))
+        }
+    }.getOrNull()
+}

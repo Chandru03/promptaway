@@ -94,6 +94,12 @@ final class AppModel {
         refreshRestart()
     }
 
+    private(set) var editorProblem: String?
+    func setSharesWithEditor(_ on: Bool) {
+        editorProblem = nil
+        hub.setSharesWithEditor(on) { [weak self] problem in MainActor.assumeIsolated { self?.editorProblem = problem } }
+    }
+
     func openLoginSettings() { SMAppService.openSystemSettingsLoginItems() }
 
     func showWindow(_ page: Page? = nil) {
@@ -119,6 +125,7 @@ extension AppModel {
         }
         state.snapshot.sessions = [session("1", "Fix login redirect loop", "storefront", .needsYou, phone: true), session("2", "Migrate billing tests to the new fixtures and clean up", "billing-service", .working),
                                    session("3", "Release notes for 4.2", "storefront", .idle, phone: true), session("4", "Explore cache options", "api-gateway", .idle)]
+        state.editor = ready ? .on : .off
         state.snapshot.readiness.awake = true
         state.snapshot.readiness.power = true
         state.snapshot.readiness.restart = ready

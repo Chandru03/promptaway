@@ -1,0 +1,216 @@
+package com.promptaway.android
+
+import android.Manifest
+import android.app.Application
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.os.Build
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import java.io.IOException
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+
+/** Everything the screens show. Survives folding, unfolding and resizing. */
+class AppModel(app: Application) : AndroidViewModel(app) {
+    companion object { const val NEW = "new" }
+
+    private val storage = Storage(app)
+    var pairing by mutableStateOf(storage.pairing); private set
+    var mac by mutableStateOf<MacState?>(null); private set
+    var online by mutableStateOf(false); private set
+    var openId by mutableStateOf<String?>(null); private set
+    var talk by mutableStateOf(Conversation()); private set
+    var loading by mutableStateOf(false); private set
+    var unsent by mutableStateOf(storage.unsent); private set
+    var link by mutableStateOf<PairLink?>(null)
+    val messages = Channel<String>(Channel.CONFLATED)
+    /** Half-written prompts, kept per session. */
+    val typed = mutableStateMapOf<String, String>()
+    /** Sessions the person chose to continue in a copy. Never assumed. */
+    val copying = mutableStateMapOf<String, Boolean>()
+
+    private var api = pairing?.let { MacApi(it.host, it.port, it.token) }
+    private val sending = Mutex()
+
+    val session get() = mac?.sessions?.firstOrNull { it.id == openId }
+    val needsNetworkPermission: Boolean
+        get() = pairing?.let { missingPermission(it.host) } == true
+
+    fun missingPermission(host: String) = Build.VERSION.SDK_INT >= 37 && PairLink.isLocalNetwork(host) &&
+        getApplication<Application>().checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED
+
+    // Connection
+
+    /** Runs only while the app is on screen. Leaving the app closes the connection, so it costs nothing in the background. */
+    suspend fun stayConnected() {
+        val nudge = Channel<Unit>(Channel.CONFLATED)
+        val networks = getApplication<Application>().getSystemService(ConnectivityManager::class.java)
+        val watcher = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) { nudge.trySend(Unit) }
+        }
+        networks.registerDefaultNetworkCallback(watcher)
+        try {
+            snapshotFlow { pairing to openId }.collectLatest { (pairing, id) ->
+                if (pairing == null) return@collectLatest
+                var attempt = 0
+                while (true) {
+                    nudge.tryReceive()
+                    try {
+                        var first = true
+                        api!!.events(id.takeIf { it != NEW }).collect { event ->
+                            if (first) {
+                                // Load after the stream opens, so nothing falls in between.
+                                first = false; attempt = 0; online = true
+                                if (id != null && id != NEW) viewModelScope.launch { load(id) }
+                                flush()
+                            }
+                            receive(event)
+                        }
+                    } catch (e: RefusedException) {
+                        if (e.status == 401) { forget("This phone was removed on your Mac. Pair it again to reconnect."); return@collectLatest }
+                    } catch (_: IOException) { }
+                    online = false
+                    // Retry soon at first, then every 15 seconds, or at once when the network returns.
+                    withTimeoutOrNull(minOf(15_000L, 600L shl minOf(attempt++, 5))) { nudge.receive() }
+                }
+            }
+        } finally {
+            online = false
+            networks.unregisterNetworkCallback(watcher)
+        }
+    }
+
+    private suspend fun receive(event: Event) {
+        when (event) {
+            is Event.State -> mac = event.state
+            is Event.Items -> if (event.session == openId) update(event.session) { it.added(event.items) }
+            is Event.Draft -> if (event.session == openId) update(event.session) { it.drafted(event.reset, event.text) }
+            Event.Ping -> Unit
+        }
+    }
+
+    private val updating = Mutex()
+    private suspend fun update(id: String, change: (Conversation) -> Conversation) {
+        updating.lock()
+        try {
+            val now = talk
+            val next = withContext(Dispatchers.Default) { change(now) }
+            if (id == openId) talk = next
+        } finally { updating.unlock() }
+    }
+
+    private suspend fun load(id: String) {
+        val reply = api?.get("/api/sessions/$id/messages") ?: return
+        if (id != openId) return
+        when (reply) {
+            is Reply.Ok -> { val items = withContext(Dispatchers.Default) { Wire.items(reply.json.optJSONArray("items")) }; update(id) { it.loaded(items) } }
+            is Reply.Refused -> messages.trySend(reply.message)
+            Reply.Offline -> return
+        }
+        loading = false
+    }
+
+    // Navigation
+
+    fun open(id: String?) {
+        if (id == openId) return
+        talk = Conversation()
+        loading = id != null && id != NEW
+        openId = id
+    }
+
+    // Prompts
+
+    fun send(session: String?, folder: String?, text: String, copy: Boolean = false) {
+        save(unsent + Unsent(UUID.randomUUID().toString(), session, folder, text.trim(), copy = copy))
+        if (session == null) open(NEW)
+        flush()
+    }
+
+    fun retry(id: String) { save(unsent.map { if (it.id == id) it.copy(failed = null) else it }); flush() }
+    fun discard(id: String) = save(unsent.filter { it.id != id })
+    private fun save(list: List<Unsent>) { unsent = list; storage.unsent = list }
+
+    private fun flush() {
+        viewModelScope.launch {
+            if (!sending.tryLock()) return@launch
+            try {
+                while (true) {
+                    val next = unsent.firstOrNull { it.failed == null } ?: break
+                    val body = JSONObject().put("id", next.id).put("text", next.text).put("copy", next.copy)
+                    val reply = if (next.session != null) api?.post("/api/sessions/${next.session}/prompt", body)
+                                else api?.post("/api/sessions", body.put("folder", next.folder))
+                    when (reply) {
+                        is Reply.Ok -> {
+                            val target = reply.json.getString("session")
+                            // The prompt may have gone to a copy. Later prompts and the open screen follow it.
+                            save(unsent.filter { it.id != next.id }.map { if (next.session != null && it.session == next.session) it.copy(session = target) else it })
+                            if (target != next.session && openId == (next.session ?: NEW)) {
+                                typed.remove(openId!!)?.let { typed[target] = it }
+                                open(target)
+                            }
+                        }
+                        is Reply.Refused -> save(unsent.map { if (it.id == next.id) it.copy(failed = reply.message) else it })
+                        Reply.Offline, null -> break
+                    }
+                }
+            } finally { sending.unlock() }
+        }
+    }
+
+    fun stop(id: String) = act { it.post("/api/sessions/$id/stop", JSONObject()) }
+
+    /** Returns through [done] so the buttons can be used again if it failed. */
+    fun answer(approval: Approval, allow: Boolean, answers: Map<String, String>? = null, done: () -> Unit = {}) = act(done) {
+        it.post("/api/approvals/${approval.id}", JSONObject().put("allow", allow).apply { if (answers != null) put("answers", JSONObject(answers)) })
+    }
+
+    private fun act(done: () -> Unit = {}, call: suspend (MacApi) -> Reply) {
+        viewModelScope.launch {
+            when (val reply = api?.let { call(it) }) {
+                is Reply.Refused -> { messages.trySend(reply.message); done() }
+                Reply.Offline, null -> { messages.trySend("Can’t reach your Mac right now."); done() }
+                is Reply.Ok -> Unit
+            }
+        }
+    }
+
+    // Pairing
+
+    suspend fun pair(link: PairLink, name: String): String? =
+        when (val reply = MacApi(link.host, link.port, null).post("/api/pair", JSONObject().put("code", link.code).put("name", name).put("wantsToken", true))) {
+            is Reply.Ok -> {
+                val new = Pairing(link.host, link.port, reply.json.getString("token"))
+                storage.pairing = new
+                api = MacApi(new.host, new.port, new.token)
+                this.link = null
+                pairing = new
+                null
+            }
+            is Reply.Refused -> reply.message
+            Reply.Offline -> if (PairLink.isTailscale(link.host)) "Can’t reach your Mac. Check that Tailscale is on, and signed in to the same account, on both this phone and the Mac."
+                             else "Can’t reach your Mac. Check that this phone is on the same Wi-Fi, then try again."
+        }
+
+    fun forget(message: String? = null) {
+        storage.pairing = null      // also clears unsent prompts
+        api = null; mac = null; online = false; unsent = emptyList(); typed.clear()
+        open(null)
+        pairing = null
+        message?.let { messages.trySend(it) }
+    }
+}

@@ -8,8 +8,8 @@ public enum SessionStatus: String, Codable, Sendable {
 }
 
 public enum PromptMode: String, Codable, Sendable {
-    case direct         // Promptaway owns the session
-    case copy           // open elsewhere, so a prompt continues in a copy
+    case direct         // the prompt goes into this very session
+    case copy           // open elsewhere and not connected, so it can only continue in a copy
     case blocked        // open elsewhere and mid-turn
 }
 

@@ -40,8 +40,8 @@ check("unknown hostnames are refused", !AccessPolicy.allows(host: "evil.example:
 check("own hostnames are accepted", AccessPolicy.allows(host: "100.1.2.3:4587") && AccessPolicy.allows(host: "mac.tail1.ts.net"))
 
 check("another VPN's address is refused", !AccessPolicy.allows(local: "100.64.100.6", remote: "100.90.3.4", tailscale: nil, localNetwork: true))
-let nord = Addresses.pick(from: [("utun6", "100.64.100.6"), ("en0", "192.168.1.5")])
-check("another VPN isn't mistaken for Tailscale", nord.tailscale == nil && nord.local == "192.168.1.5")
+let other = Addresses.pick(from: [("utun6", "100.64.100.6"), ("en0", "192.168.1.5")])
+check("another VPN isn't mistaken for Tailscale", other.tailscale == nil && other.local == "192.168.1.5")
 let both = Addresses.pick(from: [("utun6", "100.64.100.6"), ("utun4", "100.101.1.2"), ("utun4", "fd7a:115c:a1e0::1"), ("en0", "8.8.4.4")])
 check("Tailscale is found next to another VPN", both.tailscale == "100.101.1.2" && both.local == nil)
 
@@ -119,6 +119,18 @@ check("receipts are kept but bounded", again.state.receipts.count == 200 && agai
 let mode = try! FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent("state.json").path)[.posixPermissions] as! NSNumber
 check("state is private to this user", mode.intValue == 0o600)
 check("tokens are long and unique", Store.randomToken().count >= 43 && Store.randomToken() != Store.randomToken())
+
+// VS Code's settings file belongs to the user
+let k = "claudeCode.claudeProcessWrapper"
+let mine = "// mine\n{\n    \"a\": [1, {\"b\": \"}\"}], // note\n    /* x */ \"c\": \"q\\\"\",\n}\n"
+let added = SettingsText.setting(k, to: "/x y/z", in: mine)
+check("setting is added and comments stay", SettingsText.value(of: k, in: added ?? "") == "/x y/z" && added!.contains("// note") && added!.contains("/* x */") && added!.hasPrefix("// mine"))
+check("removing it restores the file exactly", SettingsText.setting(k, to: nil, in: added ?? "") == mine)
+check("setting is replaced in place", SettingsText.setting(k, to: "/n", in: added!).map { SettingsText.value(of: k, in: $0) == "/n" && $0.components(separatedBy: k).count == 2 } == true)
+check("a last entry without a comma is removed cleanly", SettingsText.setting(k, to: nil, in: "{\n    \"a\": 1,\n    \"\(k)\": \"/x\"\n}") == "{\n    \"a\": 1\n}")
+check("empty and missing files work", ["", "{}", " \n"].allSatisfy { SettingsText.value(of: k, in: SettingsText.setting(k, to: "/x", in: $0) ?? "") == "/x" })
+check("a nested key isn't mistaken for the setting", SettingsText.value(of: k, in: "{\"o\": {\"\(k)\": \"/x\"}}") == nil)
+check("broken settings are never changed", ["{", "{\"a\" 1}", "{\"a\": 1 \"b\": 2}", "[1]", "{} extra"].allSatisfy { SettingsText.setting(k, to: "/x", in: $0) == nil })
 
 // Pairing
 let hub = Hub(webFolder: folder, store: Store(folder: folder.appendingPathComponent("pair")))

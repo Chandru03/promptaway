@@ -20,7 +20,7 @@ The Mac's QR code holds `http://<address>:4587/pair#pair=<code>`. A code works o
 | `GET /api/events?session=<id>` | | Server-sent events. `session` is optional. |
 | `GET /api/sessions/<id>/messages` | | `{"items": [...]}`, the most recent 80 |
 | `POST /api/sessions` | `{"id", "folder", "text"}` | `{"session"}`. `folder` must be a `path` from the state. |
-| `POST /api/sessions/<id>/prompt` | `{"id", "text"}` | `{"session"}`, which is a **new id** if the prompt went to a copy |
+| `POST /api/sessions/<id>/prompt` | `{"id", "text", "copy"?}` | `{"session"}`. `409` if `promptMode` is `copy` and `copy` isn't `true`. With it, the prompt starts a copy and the **new id** is returned. |
 | `POST /api/sessions/<id>/stop` | `{}` | `{"ok": true}` |
 | `POST /api/approvals/<id>` | `{"allow", "answers"?, "note"?}` | `{"ok": true}`. `409` if already answered. |
 
@@ -31,7 +31,7 @@ The Mac's QR code holds `http://<address>:4587/pair#pair=<code>`. A code works o
 - `readiness`: `awake`, `power`, `restart`, `reachable`
 - `sessions[]`: `id`, `title`, `project`, `path`, `status`, `promptMode`, `startedFromPhone`, `updatedAt`, `error`
   - `status`: `needsYou`, `working`, `waitingAtMac`, `idle`
-  - `promptMode`: `direct`, `copy` (continues in a copy), `blocked` (busy on the Mac)
+  - `promptMode`: `direct` (prompts go into this very session, also when VS Code has it open), `copy` (not connected: show it read-only, and continue in a copy only if the person asks), `blocked` (not connected, and busy on the Mac)
 - `approvals[]`: `id`, `sessionId`, `sessionTitle`, `project`, `tool`, `summary`, `detail`, `questions`, `createdAt`
   - With `questions`, send `answers` as a map from question text to answer.
 

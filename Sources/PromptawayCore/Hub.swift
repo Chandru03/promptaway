@@ -13,6 +13,7 @@ public final class Hub: @unchecked Sendable {
         public var allowLocalNetwork = false
         public var claudeFound = true
         public var serverError: String?
+        public var editor = EditorSetup.Status.notInstalled
         public init() {}
     }
 
@@ -31,8 +32,10 @@ public final class Hub: @unchecked Sendable {
     private var listed: [ClaudeCLI.Listed] = []
     private var runners: [String: Runner] = [:]
     private var ownPids: Set<Int32> = []
+    private var shared: [Int32: SharedSession] = [:]      // open in VS Code, by Claude's process id
     private var approvals: [Approval] = []
-    private var approvalInputs: [String: [String: Any]] = [:]
+    private var asked: [String: (input: [String: Any], by: Conversation)] = [:]
+    private var editor = EditorSetup.Status.notInstalled
     private var errors: [String: String] = [:]
     private var modified: [String: Double] = [:]
     private var claudeFound = true, prepared = false
@@ -67,6 +70,8 @@ public final class Hub: @unchecked Sendable {
         queue.async { [self] in
             addresses = .current()
             awake.set(store.state.available)
+            editor = EditorSetup.status(home: store.folder)
+            if editor == .on { EditorSetup.installLauncher(home: store.folder) }     // the app may have moved
             // Accept phones only once Claude can be started, so an early prompt isn't refused.
             cli.prepare { url in
                 self.queue.async { [self] in
@@ -94,6 +99,7 @@ public final class Hub: @unchecked Sendable {
     public func shutdown() {
         queue.sync {
             runners.values.forEach { $0.finish() }
+            shared.values.forEach { $0.leave() }
             server?.stop()
             awake.set(false)
             store.save()
@@ -104,6 +110,7 @@ public final class Hub: @unchecked Sendable {
         // Free Claude processes that have been quiet for five minutes. They resume on the next prompt.
         for runner in runners.values where !runner.isWorking && runner.lastActive.timeIntervalSinceNow < -300 { runner.finish() }
         if store.state.available, server?.isReady != true { restartServer() }
+        editor = EditorSetup.status(home: store.folder)
         networkChanged()
         refreshList()
     }
@@ -153,6 +160,16 @@ public final class Hub: @unchecked Sendable {
             store.save()
             restartServer()      // drops connections the new setting would refuse
             publish()
+        }
+    }
+
+    /// Calls back on the main queue with a problem to show, or nil.
+    public func setSharesWithEditor(_ on: Bool, _ done: @escaping (String?) -> Void) {
+        queue.async { [self] in
+            let problem = EditorSetup.set(on, home: store.folder)
+            editor = EditorSetup.status(home: store.folder)
+            publish()
+            DispatchQueue.main.async { done(problem) }
         }
     }
 
@@ -239,10 +256,32 @@ public final class Hub: @unchecked Sendable {
             self.queue.async { [self] in
                 listing = false
                 lastListed = Date()
-                if let rows { listed = rows; updateModified(); publish() }
+                if let rows { listed = rows; joinShared(); updateModified(); publish() }
                 if listAgain { listAgain = false; refreshList() }
             }
         }
+    }
+
+    /// Joins conversations that VS Code started through our bridge.
+    private func joinShared() {
+        for row in elsewhere {
+            if let session = shared[row.pid] { if row.status == "idle" { session.confirmIdle() }; continue }
+            let pid = row.pid
+            shared[pid] = SharedSession(pid: pid, home: store.folder, queue: queue) { [weak self] event in
+                guard let self, let session = self.shared[pid] else { return }
+                // The person can switch conversations inside VS Code, so look the id up each time.
+                guard let id = self.listed.first(where: { $0.pid == pid })?.id else { return }
+                self.handle(event, session: id, from: session)
+            }
+        }
+        for (pid, session) in shared where !listed.contains(where: { $0.pid == pid }) { session.leave(); shared[pid] = nil }
+        updateWatching()
+    }
+
+    /// Live text is only sent across while a phone has that conversation open.
+    private func updateWatching() {
+        let open = Set(listeners.values.compactMap(\.session))
+        for row in listed { shared[row.pid]?.watching = open.contains(row.id) }
     }
 
     private func updateModified() {
@@ -269,6 +308,12 @@ public final class Hub: @unchecked Sendable {
                         promptMode: .direct, startedFromPhone: true, updatedAt: max(session.updatedAt, modified[session.id] ?? 0), error: errors[session.id])
         }
         result += outside.map { row in
+            if let live = shared[row.pid] {
+                let mine = approvals.contains { $0.sessionId == row.id }
+                return SessionInfo(id: row.id, title: row.name ?? "Untitled session", project: (row.cwd as NSString).lastPathComponent, path: short(row.cwd),
+                                   status: mine ? .needsYou : live.isWorking ? .working : .idle, promptMode: .direct, startedFromPhone: false,
+                                   updatedAt: modified[row.id] ?? row.startedAt / 1000, error: errors[row.id])
+            }
             let status: SessionStatus = row.waitingFor != nil || row.status == "waiting" ? .waitingAtMac : row.status == "idle" ? .idle : .working
             return SessionInfo(id: row.id, title: row.name ?? "Untitled session", project: (row.cwd as NSString).lastPathComponent, path: short(row.cwd),
                                status: status, promptMode: status == .idle ? .copy : .blocked, startedFromPhone: false,
@@ -312,6 +357,7 @@ public final class Hub: @unchecked Sendable {
             state.allowLocalNetwork = store.state.allowLocalNetwork
             state.claudeFound = claudeFound
             state.serverError = serverError
+            state.editor = editor
             guard state != lastSent else { return }
             if state.snapshot != lastSent?.snapshot { broadcast(["type": "state", "state": Hub.object(state.snapshot)]) }
             lastSent = state
@@ -332,6 +378,7 @@ public final class Hub: @unchecked Sendable {
         let id = UUID()
         listeners[id] = listener
         if let session = listener.session { follow(session) }
+        updateWatching()
         if let data = try? JSONSerialization.data(withJSONObject: ["type": "state", "state": Hub.object(snapshot())]) { listener.send(data) }
         refreshList()
         publish()
@@ -347,6 +394,7 @@ public final class Hub: @unchecked Sendable {
     private func pruneFollowers() {
         let open = Set(listeners.values.compactMap(\.session))
         for (id, follower) in followers where !open.contains(id) { follower.close(); followers[id] = nil }
+        updateWatching()
     }
 
     // MARK: Conversations
@@ -375,19 +423,28 @@ public final class Hub: @unchecked Sendable {
 
     // MARK: Actions
 
-    func prompt(_ id: String, text: String, receipt: String) -> Result<String, HubError> {
+    private func conversation(_ id: String) -> Conversation? {
+        runners[id] ?? listed.first { $0.id == id && shared[$0.pid] != nil }.flatMap { shared[$0.pid] }
+    }
+
+    func prompt(_ id: String, text: String, receipt: String, copy: Bool = false) -> Result<String, HubError> {
         if let earlier = store.state.receipts[receipt] { return .success(earlier) }
         guard claudeFound else { return .failure(HubError(503, "Claude Code wasn't found on this Mac.")) }
-        let target: String, runner: Runner
+        let target: String, runner: Conversation
 
-        if let outside = elsewhere.first(where: { $0.id == id }) {
+        if let live = conversation(id), runners[id] == nil {
+            target = id
+            runner = live
+        } else if let outside = elsewhere.first(where: { $0.id == id }) {
+            // Two processes writing one conversation can lose messages, so never resume it here.
+            guard copy else { return .failure(HubError(409, "This session isn't connected to your phone. Reopen it in VS Code, or continue in a copy.")) }
             guard outside.status == "idle", outside.waitingFor == nil else {
                 return .failure(HubError(409, "This session is still working on your Mac. Try again when it finishes."))
             }
             target = UUID().uuidString.lowercased()
-            guard let copy = startRunner(target, cwd: outside.cwd, start: .copy(of: id)) else { return .failure(startError) }
-            runner = copy
-            addSession(target, cwd: outside.cwd, title: outside.name ?? text)
+            guard let started = startRunner(target, cwd: outside.cwd, start: .copy(of: id)) else { return .failure(startError) }
+            runner = started
+            addSession(target, cwd: outside.cwd, title: "Copy of \(outside.name ?? text)")
         } else if let known = store.state.sessions.first(where: { $0.id == id }) {
             target = id
             if let running = runners[id] { runner = running }
@@ -414,7 +471,7 @@ public final class Hub: @unchecked Sendable {
 
     private var startError: HubError { HubError(503, "Claude couldn't start. Wait for another session to finish, then try again.") }
 
-    private func deliver(_ text: String, to runner: Runner, session: String, receipt: String) {
+    private func deliver(_ text: String, to runner: Conversation, session: String, receipt: String) {
         errors[session] = nil
         store.remember(receipt: receipt, session: session)
         if let index = store.state.sessions.firstIndex(where: { $0.id == session }) {
@@ -439,7 +496,7 @@ public final class Hub: @unchecked Sendable {
         }
         weak var created: Runner?
         guard let runner = Runner(cli: cli, sessionId: id, cwd: cwd, start: start, queue: queue, onEvent: { [weak self] event in
-            self?.handle(event, session: id, runner: created)
+            if let created { self?.handle(event, session: id, from: created) }
         }) else { return nil }
         created = runner
         runners[id] = runner
@@ -447,10 +504,11 @@ public final class Hub: @unchecked Sendable {
         return runner
     }
 
-    private func handle(_ event: Runner.Event, session id: String, runner: Runner?) {
+    private func handle(_ event: ClaudeStream.Event, session id: String, from source: Conversation) {
         switch event {
         case .working(let working):
-            if !working { dropApprovals { $0.sessionId == id }; broadcast(["type": "draft", "session": id, "reset": true, "text": ""], session: id) }
+            if working { errors[id] = nil }
+            else { dropApprovals { $0.sessionId == id }; broadcast(["type": "draft", "session": id, "reset": true, "text": ""], session: id) }
         case .draft(let reset, let text):
             // Send streamed text at most ten times a second.
             var pending = drafts[id] ?? (false, "")
@@ -466,33 +524,36 @@ public final class Hub: @unchecked Sendable {
             }
             return
         case .ask(let requestId, let tool, let input):
-            let info = store.state.sessions.first { $0.id == id }
+            let title = store.state.sessions.first { $0.id == id }?.title ?? listed.first { $0.id == id }?.name ?? "Session"
             let key = "\(id):\(requestId)"
-            approvalInputs[key] = input
-            approvals.append(Approval(id: key, sessionId: id, sessionTitle: info?.title ?? "Session", project: ((info?.cwd ?? "") as NSString).lastPathComponent,
+            guard asked[key] == nil else { return }       // told again after reconnecting
+            asked[key] = (input, source)
+            approvals.append(Approval(id: key, sessionId: id, sessionTitle: title, project: ((cwd(of: id) ?? "") as NSString).lastPathComponent,
                                       tool: ToolText.title(tool), summary: ToolText.summary(tool, input).clipped(300), detail: ToolText.detail(tool, input),
                                       questions: tool == "AskUserQuestion" ? ToolText.questions(input) : nil, createdAt: Date().timeIntervalSince1970))
         case .cancelAsk(let requestId): dropApprovals { $0.id == "\(id):\(requestId)" }
         case .failed(let message): errors[id] = message
         case .ended:
             dropApprovals { $0.sessionId == id }
-            if let runner { ownPids.remove(runner.pid); listed.removeAll { $0.pid == runner.pid } }
-            if runners[id] === runner { runners[id] = nil }
+            if let runner = source as? Runner {
+                ownPids.remove(runner.pid); listed.removeAll { $0.pid == runner.pid }
+                if runners[id] === runner { runners[id] = nil }
+            } else if let session = source as? SharedSession { shared[session.pid] = nil }
             refreshList()
         }
         publish()
     }
 
     private func dropApprovals(_ match: (Approval) -> Bool) {
-        for approval in approvals where match(approval) { approvalInputs[approval.id] = nil }
+        for approval in approvals where match(approval) { asked[approval.id] = nil }
         approvals.removeAll(where: match)
     }
 
     func answer(_ approvalId: String, allow: Bool, answers: [String: String]?, note: String?) -> Result<Void, HubError> {
-        guard let approval = approvals.first(where: { $0.id == approvalId }), let runner = runners[approval.sessionId],
-              var input = approvalInputs[approvalId] else {
+        guard let approval = approvals.first(where: { $0.id == approvalId }), let request = asked[approvalId] else {
             return .failure(HubError(409, "This request was already answered or cancelled."))
         }
+        var input = request.input
         if allow, let questions = approval.questions {
             guard let answers, questions.allSatisfy({ !(answers[$0.question] ?? "").isEmpty }) else {
                 return .failure(HubError(400, "Answer every question first."))
@@ -500,7 +561,7 @@ public final class Hub: @unchecked Sendable {
             input["answers"] = answers
         }
         let requestId = String(approvalId.dropFirst(approval.sessionId.count + 1))
-        runner.answer(requestId, allow ? ["behavior": "allow", "updatedInput": input]
+        request.by.answer(requestId, allow ? ["behavior": "allow", "updatedInput": input]
                                        : ["behavior": "deny", "message": note.flatMap { $0.isEmpty ? nil : $0 } ?? "The user denied this request."])
         dropApprovals { $0.id == approvalId }
         publish()
@@ -512,7 +573,7 @@ public final class Hub: @unchecked Sendable {
     }
 
     func stop(_ id: String) -> Result<Void, HubError> {
-        guard let runner = runners[id], runner.isWorking else { return .failure(HubError(409, "This session isn't running from Promptaway.")) }
+        guard let runner = conversation(id), runner.isWorking else { return .failure(HubError(409, "This session isn't running from Promptaway.")) }
         // Claude waits for pending requests, so close them before interrupting.
         for approval in approvals where approval.sessionId == id { _ = answer(approval.id, allow: false, answers: nil, note: "The user stopped this turn.") }
         runner.interrupt()

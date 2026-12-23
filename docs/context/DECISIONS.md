@@ -4,7 +4,14 @@ Newest first. Edit an entry if it changes, and say why.
 
 | Decision | Why |
 |---|---|
-| Continue editor sessions in a copy (`--resume <id> --fork-session`) | No general supported way was found to prompt a session that's open elsewhere, and two processes writing one conversation can lose messages. |
+| Share VS Code's own session through a bridge (`claudeCode.claudeProcessWrapper`) | Chandru tested copies and rejected them: phone and Mac must always be in step. VS Code's documented setting starts Claude Code through our small bridge, so both sides use one process. Replaces "continue in a copy". |
+| A copy is made only when the person asks for one | Still the only choice for sessions that aren't connected, such as ones in a terminal. Two processes writing one conversation can lose messages. |
+| Connecting VS Code is a button, never automatic | It changes a file that belongs to the user, and Claude Code can't read open tabs or terminal output while it's on. |
+| VS Code points at a script in Application Support, not into the app | Deleting or moving Promptaway must never break Claude Code. The script then runs `claude` directly. |
+| The bridge accepts only the Promptaway app beside it | Otherwise a command Claude runs could join and approve its own requests. |
+| Android: Compose, Material 3, `HttpURLConnection`, no networking library | Small and quick to start. |
+| Android connects only while it's on screen | No service, polling or wake lock, so it costs no battery in the background. The price is no notifications yet. |
+| Android scans the code itself with CameraX and ZXing | The camera app opened the browser instead of the app. This is the exception to "no third-party dependencies", and adds about 1 MB. |
 | Tailscale for access from home | Encrypted, no public address and no server for us to run. Every user must install it, so a public release may need an end-to-end encrypted relay. |
 | Local network access is off by default and clearly labelled | It's plain HTTP, and anyone who can prompt Claude can run commands on the Mac. |
 | Phone side starts as a web page | It proves the idea without Xcode, and exercises the same API the native apps will use. |

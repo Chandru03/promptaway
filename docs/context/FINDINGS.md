@@ -13,13 +13,29 @@ Facts that took effort to learn. Checked on 2026-12-23 with Claude Code 2.1.312 
 - Saved messages can reach us before the last live text for the same message, so the phone must drop late live text.
 - Apps opened from Finder get a bare `PATH`. We ask the login shell for the real one.
 
+## Sharing a session with VS Code (tested with extension 2.1.357)
+- `claudeCode.claudeProcessWrapper` gets the real `claude` path as its first argument. VS Code also uses it for short calls without `--input-format stream-json`, which must pass straight through.
+- Two writers on one `claude` stdin work. Prompts queue, and `--replay-user-messages` echoes each one, which VS Code shows even if it didn't send it.
+- When the phone answers a request, send VS Code a `control_cancel_request` with the same id and it closes its box. Drop its late reply.
+- Sessions opened before the setting changed aren't connected until their VS Code window is reloaded.
+- With any wrapper set, the extension switches off its tools for open tabs and terminal output.
+- Terminal sessions have no such setting. Ideas not tried: channels (research preview), or the session's documented message socket, which can't approve anything.
+- Each bridge uses about 3.4 MB.
+
+## Android
+- Android 17 asks before an app may reach local network addresses (`ACCESS_LOCAL_NETWORK`).
+- Compose lists hold their place when a row is added, so a new message lands out of view in a reversed list. Call `requestScrollToItem(0)`.
+- Accessibility tools can't see the text field's placeholder. Look for the "Prompt" label.
+- The Z Fold 8's cover is 475 x 751 dp and its inner screen 932 x 704 dp.
+- Some Wi-Fi networks stop devices reaching each other. Tailscale still works there, for the app and for `adb connect`.
+
 ## Policy (Anthropic's legal and compliance page)
 - People may sign in to the unmodified binary with their own subscription. Third-party apps may not offer Claude login or handle credentials.
 - The docs don't clearly cover an app like this. Ask in writing before a public release.
 - Employers may restrict Remote Control. Get their approval before using Promptaway with work code.
 
 ## macOS
-- NordVPN also uses 100.64.0.0/10, so an address in that range doesn't prove Tailscale is on. Tailscale also has an `fd7a:115c:a1e0::/48` address on the same interface. A tailnet with IPv6 switched off wouldn't be detected.
+- ExpressVPN also uses 100.64.0.0/10, so an address in that range doesn't prove Tailscale is on. Tailscale also has an `fd7a:115c:a1e0::/48` address on the same interface. A tailnet with IPv6 switched off wouldn't be detected.
 - A login item made with `SMAppService.agent` starts a second copy at once. That copy closes the first and takes over, so crash protection starts immediately.
 - `KeepAlive` with `SuccessfulExit = false` restarts after a crash but respects Quit.
 - An open lid doesn't stop idle sleep. We hold `PreventUserIdleSystemSleep`.
