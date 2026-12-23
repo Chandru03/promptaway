@@ -113,7 +113,8 @@ fun Chat(model: AppModel, id: String, onBack: (() -> Unit)?, modifier: Modifier 
 @Composable
 private fun Log(model: AppModel, id: String, session: Session?, modifier: Modifier) {
     val talk = model.talk
-    val waiting = model.unsent.filter { it.session == id || (it.session == null && id == AppModel.NEW) }
+    // For a moment a prompt can be both on its way and waiting on the Mac. Show it once.
+    val waiting = model.unsent.filter { (it.session == id || (it.session == null && id == AppModel.NEW)) && session?.queue.orEmpty().none { q -> q.id == it.id } }
     // Newest first and laid out from the bottom, so the end stays in view without any scrolling code.
     val rows = remember(talk) { talk.rows.asReversed() }
     val list = remember(id) { LazyListState() }
@@ -136,8 +137,8 @@ private fun Log(model: AppModel, id: String, session: Session?, modifier: Modifi
             }
         }
         session?.error?.let { item("error") { Text(it, Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(palette.badTint).padding(14.dp, 10.dp), color = palette.bad) } }
-        items(waiting.asReversed(), { it.id }) { UnsentBubble(model, it) }
-        items(session?.queue.orEmpty().asReversed(), { it.id }) { QueuedBubble(model, id, it) }
+        items(waiting.asReversed(), { "unsent-${it.id}" }) { UnsentBubble(model, it) }
+        items(session?.queue.orEmpty().asReversed(), { "queued-${it.id}" }) { QueuedBubble(model, id, it) }
         items(rows, { it.key }, { it::class }) { row ->
             when (row) {
                 is Line.Me -> Bubble { SelectionContainer { Text(row.text, color = palette.onTint) } }

@@ -44,7 +44,7 @@ sealed interface Event {
     data object Ping : Event
 }
 
-/** Reads the Mac's JSON. The format is described in docs/API.md. */
+/** Reads the Mac's JSON. The format is described in docs/API.md. Ids are made unique, because a list with the same key twice closes the app. */
 object Wire {
     private fun JSONObject.text(key: String): String? = if (isNull(key)) null else optString(key)
     private fun <T> JSONArray?.map(read: (JSONObject) -> T): List<T> =
@@ -65,10 +65,10 @@ object Wire {
                     fromPhone = s.optBoolean("startedFromPhone"), updatedAt = s.optDouble("updatedAt", 0.0), error = s.text("error"),
                     closed = s.optBoolean("closed"), note = s.text("note"),
                     move = Move.entries.firstOrNull { it.wire == s.optString("move") },
-                    queue = s.optJSONArray("queue").map { Queued(it.getString("id"), it.optString("text"), it.text("held")) },
+                    queue = s.optJSONArray("queue").map { Queued(it.getString("id"), it.optString("text"), it.text("held")) }.distinctBy { it.id },
                     canBackground = s.optBoolean("canBackground"),
                 )
-            },
+            }.distinctBy { it.id },
             approvals = json.optJSONArray("approvals").map { a ->
                 Approval(
                     id = a.getString("id"), sessionId = a.getString("sessionId"), sessionTitle = a.optString("sessionTitle"),
@@ -77,13 +77,13 @@ object Wire {
                         Question(q.optString("question"), q.optJSONArray("options").map { Choice(it.optString("label"), it.text("description")) }, q.optBoolean("multiSelect"))
                     },
                 )
-            },
+            }.distinctBy { it.id },
         )
     }
 
     fun items(array: JSONArray?): List<Item> = array.map {
         Item(it.getString("id"), it.optString("kind"), it.optString("text"), it.text("tool"), it.text("toolId"), it.optBoolean("failed"))
-    }
+    }.distinctBy { it.id }
 
     fun event(text: String): Event? {
         val json = JSONObject(text)

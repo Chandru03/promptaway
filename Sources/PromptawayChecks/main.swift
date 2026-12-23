@@ -36,6 +36,14 @@ func check(_ name: String, _ condition: @autoclosure () -> Bool) {
 }
 func line(_ object: [String: Any]) -> Data { try! JSONSerialization.data(withJSONObject: object) }
 
+// The same conversation open twice is one session. Phones may rely on ids being unique.
+do {
+    func row(_ id: String, _ pid: Int32, _ status: String) -> ClaudeCLI.Listed { .init(id: id, cwd: "/", name: nil, pid: pid, status: status, waitingFor: nil, startedAt: 0) }
+    let rows = [row("a", 1, "idle"), row("b", 2, "idle"), row("a", 3, "busy"), row("b", 4, "idle")]
+    check("a session open twice is listed once", Hub.onePerSession(rows) { _ in false }.map(\.pid).sorted() == [2, 3])
+    check("the reachable one is preferred", Hub.onePerSession(rows) { $0.pid == 4 || $0.pid == 1 }.map(\.pid).sorted() == [1, 4])
+}
+
 // Who may connect
 check("this Mac may connect", AccessPolicy.allows(local: "127.0.0.1", remote: "127.0.0.1", tailscale: "100.101.1.2", localNetwork: false))
 check("Tailscale may connect", AccessPolicy.allows(local: "100.101.1.2", remote: "100.90.3.4", tailscale: "100.101.1.2", localNetwork: false))

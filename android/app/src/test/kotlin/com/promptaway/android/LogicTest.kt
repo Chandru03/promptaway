@@ -111,4 +111,15 @@ class LogicTest {
         assertTrue(a.canBackground && a.move == null && b.move == Move.Ready && b.note == "Why" && b.queue.isEmpty())
         assertNull("an unknown kind of move offers nothing", c.move)
     }
+
+    @Test fun repeatedIdsNeverReachALazyList() {
+        val twice = Wire.state(JSONObject("""{"sessions":[{"id":"a","title":"one","queue":[{"id":"q","text":"x"},{"id":"q","text":"x"}]},{"id":"a","title":"two"}],
+            "approvals":[{"id":"p","sessionId":"a"},{"id":"p","sessionId":"a"}]}"""))
+        assertEquals(listOf("one"), twice.sessions.map { it.title })
+        assertEquals(1, twice.sessions.single().queue.size)
+        assertEquals(1, twice.approvals.size)
+        assertEquals(1, Wire.items(org.json.JSONArray("""[{"id":"i","kind":"user","text":"x"},{"id":"i","kind":"user","text":"x"}]""")).size)
+        val talk = Conversation().added(listOf(said("1", "Hello"))).loaded(listOf(said("1", "Hello"), said("2", "Again")))
+        assertEquals(listOf("1", "2"), talk.rows.map { it.key })
+    }
 }

@@ -380,10 +380,16 @@ public final class Hub: @unchecked Sendable {
     /// Sessions open in an editor or terminal, not ones Promptaway runs.
     private var elsewhere: [ClaudeCLI.Listed] { listed.filter { own[$0.pid] == nil } }
 
+    static func onePerSession(_ rows: [ClaudeCLI.Listed], reachable: (ClaudeCLI.Listed) -> Bool) -> [ClaudeCLI.Listed] {
+        var seen = Set<String>()
+        return (rows.filter(reachable) + rows.filter { !reachable($0) && $0.status != "idle" } + rows).filter { seen.insert($0.id).inserted }
+    }
+
     private func sessions() -> [SessionInfo] {
         let home = NSHomeDirectory()
         func short(_ path: String) -> String { path.hasPrefix(home) ? "~" + path.dropFirst(home.count) : path }
-        let outside = elsewhere
+        // The same conversation can be open twice, such as in VS Code and a terminal. List it once, and prefer the one we can reach.
+        let outside = Self.onePerSession(elsewhere) { shared[$0.pid] != nil || canJoin($0) }
         let outsideIds = Set(outside.map(\.id))
         let week = Date().timeIntervalSince1970 - 7 * 86_400
 
@@ -528,7 +534,7 @@ public final class Hub: @unchecked Sendable {
     // MARK: Actions
 
     private func conversation(_ id: String) -> Conversation? {
-        runners[id] ?? listed.first { $0.id == id && shared[$0.pid] != nil }.flatMap { shared[$0.pid] }
+        runners[id] ?? listed.first { $0.id == id && shared[$0.pid] != nil }.flatMap { shared[$0.pid] }     // the one we can reach, if it's open twice
     }
 
     // Prompts written while Claude works. We hold them, not Claude, so they can be seen, removed and survive a restart.
