@@ -28,6 +28,7 @@ Facts that took effort to learn. Checked on 2026-12-23 with Claude Code 2.1.312 
 - When VS Code's Claude is closed with SIGTERM, the tab stays and its next message starts Claude again with `--resume`, using the wrapper setting as it is now. So a session from before Connect becomes connected without a reload.
 - An exited process whose parent hasn't collected it still answers `kill(pid, 0)`. `proc_pidinfo` fails for it.
 - A process can exit between two looks at it. Check that it's alive right before deciding it's someone else's, or its session flashes as read-only.
+- SIGINT makes `claude -p` with stream-json exit 0 in under a second, idle or busy. Busy, it ends the turn as Stop does. SIGTERM gives 143 and SIGHUP 129. VS Code (extension 2.1.357) shows "Claude Code stopped unexpectedly" for any other exit than 0, and never starts Claude again by itself after SIGHUP, SIGINT or SIGTERM. So moving a session uses SIGINT, with SIGTERM after 3 s only if needed.
 - Each bridge uses about 3.4 to 4.1 MB.
 
 ## Android

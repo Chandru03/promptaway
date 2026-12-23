@@ -662,14 +662,20 @@ public final class Hub: @unchecked Sendable {
     }
 
     /// Asks the other Claude to close, and carries on with its conversation once it has. Only ever because the person asked.
+    /// SIGINT first: Claude then ends any turn the way Stop does and exits with 0, which VS Code takes as a normal end
+    /// and shows nothing. SIGTERM (exit 143) makes VS Code say "Claude Code stopped unexpectedly", so it's only the fallback.
+    /// Neither makes VS Code start Claude again by itself. Never SIGKILL.
     private func takeOver(_ row: ClaudeCLI.Listed, _ done: @escaping (Result<Void, HubError>) -> Void) {
         guard !canJoin(row) else { setMoving(row.id, false); return done(.success(())) }
         guard closing.insert(row.pid).inserted else { return done(.success(())) }
-        guard row.pid > 1, own[row.pid] == nil, Processes.path(row.pid).contains("claude"), kill(row.pid, SIGTERM) == 0 || errno == ESRCH else {
+        let isTheirs = { [self] in row.pid > 1 && own[row.pid] == nil && Processes.path(row.pid).contains("claude") }
+        guard isTheirs(), kill(row.pid, SIGINT) == 0 || errno == ESRCH else {
             closing.remove(row.pid); setMoving(row.id, false)
             return done(.failure(HubError(503, "Your Mac couldn't close this session, so nothing changed.")))
         }
+        let total = 50, firmer = 35     // 0.2 s each: SIGTERM after 3 s, give up after 10 s
         func check(_ left: Int) {
+            if left == firmer, Processes.isAlive(row.pid), isTheirs() { kill(row.pid, SIGTERM) }
             guard Processes.isAlive(row.pid) else {
                 closing.remove(row.pid)
                 listed.removeAll { $0.pid == row.pid }
@@ -684,7 +690,7 @@ public final class Hub: @unchecked Sendable {
             }
             queue.asyncAfter(deadline: .now() + 0.2) { check(left - 1) }
         }
-        check(50)
+        check(total)
     }
 
     /// Before opening a conversation that isn't running, asks Claude Code again whether something else has it open.

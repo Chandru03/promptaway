@@ -28,7 +28,7 @@ Updated 2026-12-24. Mac app and first Android app, both 0.1.0. The Android app a
 ## Known limits
 - If the phone is in the middle of a turn in a reopened session, opening it in VS Code at that moment isn't handled beyond VS Code's own warning.
 - If Promptaway's folder is moved while a session is open in VS Code, that session can't be joined until its window is reloaded. The same goes for a session started in the moment the app is being replaced.
-- Sessions in a terminal, or opened in VS Code before connecting, must be moved to the phone before it can prompt them. That stops commands they left running in the background, and VS Code says "Claude Code stopped unexpectedly. Send a message to continue this session."
+- Sessions in a terminal, or opened in VS Code before connecting, must be moved to the phone before it can prompt them. That stops commands they left running in the background. VS Code shows no error any more (tested with the extension in a throwaway profile), and a message in the same tab takes the session back.
 - After a session was used on the phone, the VS Code tab doesn't show those messages, though Claude remembers them. Not checked: whether reopening the tab shows them.
 - While VS Code is connected, Claude Code can't read open tabs or terminal output by itself.
 - Copies, new sessions and reopened sessions use the Mac's default Claude login.
