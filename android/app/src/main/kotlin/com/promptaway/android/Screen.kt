@@ -79,7 +79,7 @@ import kotlinx.coroutines.launch
  * and the deck the lower half, like a small laptop. The connection lives exactly as long as the picture is on screen.
  */
 @Composable
-fun MacScreen(model: AppModel, posture: Posture, onClose: () -> Unit) {
+fun MacScreen(model: AppModel, fold: androidx.window.layout.FoldingFeature?, onClose: () -> Unit) {
     BackHandler(onBack = onClose)
     val view = LocalView.current
     val density = LocalDensity.current
@@ -131,13 +131,14 @@ fun MacScreen(model: AppModel, posture: Posture, onClose: () -> Unit) {
 
     var top by remember { mutableFloatStateOf(0f) }
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).onGloballyPositioned { top = it.positionInWindow().y }) {
-        val table = posture as? Posture.Tabletop
-        // Half open on a table, the hinge decides the split. Otherwise the deck takes what it needs, at most half.
+        // As on a small laptop: the Mac above the fold, the keys or trackpad below it, half open or flat.
+        // With the hinge running across the screen the split is exactly on it. Otherwise it's half and half.
+        val hinge = fold?.takeIf { it.orientation == androidx.window.layout.FoldingFeature.Orientation.HORIZONTAL }?.bounds
         val deckHeight = when {
             !deckShown -> 0.dp
             mode == DeckMode.Type -> 190.dp
-            table != null -> maxHeight - with(density) { (table.top - top).coerceAtLeast(0f).toDp() }
-            else -> (maxHeight * 0.5f).coerceAtMost(if (mode == DeckMode.Keys) 360.dp else 330.dp)
+            hinge != null -> with(density) { (maxHeight.toPx() - (hinge.bottom - top)).coerceIn(0f, maxHeight.toPx()).toDp() }
+            else -> maxHeight * 0.5f
         }
         Column(Modifier.fillMaxSize().imePadding()) {
             Picture(Modifier.weight(1f).fillMaxWidth(), shape, deckShown, trackpad, send, { surface = it }, problem, notice, { notice = null })

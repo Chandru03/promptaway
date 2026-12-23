@@ -181,7 +181,7 @@ private fun Keyboard(keys: Keys, modifier: Modifier) = BoxWithConstraints(modifi
     val gap = 5.dp
     val unit = (maxWidth - gap * 14) / 14.5f
     // Five full rows and a short one for the function keys, sized to whatever room the deck has.
-    val rowHeight = ((maxHeight - gap * 5) / 5.6f).coerceIn(30.dp, 58.dp)
+    val rowHeight = ((maxHeight - gap * 5) / 5.6f).coerceIn(30.dp, 68.dp)
     val fnHeight = rowHeight * 0.6f
     Column(Modifier.fillMaxSize(), Arrangement.spacedBy(gap, Alignment.Bottom)) {
         Row(Modifier.height(fnHeight), Arrangement.spacedBy(gap)) { MacLayout.function.forEach { KeyCap(it, keys, Modifier.width(unit * it.width + gap * (it.width - 1)).fillMaxHeight()) } }
