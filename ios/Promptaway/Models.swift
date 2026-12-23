@@ -3,6 +3,11 @@ import Foundation
 enum Status: String { case needsYou, waitingAtMac, working, idle }
 enum PromptMode: String { case direct, copy, blocked }
 
+/// A prompt waiting on the Mac for Claude to finish. `held` says why it isn't sent by itself any more.
+struct Queued: Identifiable, Equatable { var id: String, text: String, held: String? }
+/// For a session this phone can't prompt yet: it can move here at once, after its turn, or is about to.
+enum Move: String { case ready, busy, pending }
+
 struct Session: Identifiable, Equatable {
     var id: String, title: String, project: String, path: String
     var status: Status, mode: PromptMode
@@ -13,6 +18,10 @@ struct Session: Identifiable, Equatable {
     var note: String?
     /// Agents working in it right now.
     var agents = 0
+    var move: Move?
+    var queue: [Queued] = []
+    /// A command is running that can move to the background.
+    var canBackground = false
 }
 struct Choice: Equatable { var label: String, description: String? }
 struct Question: Equatable { var text: String, choices: [Choice], many: Bool }
@@ -26,7 +35,36 @@ struct Readiness: Equatable {
 }
 struct MacState: Equatable {
     var macName = "Your Mac", readiness = Readiness(), sessions: [Session] = [], approvals: [Approval] = []
+
+    /// An agent is working, waiting for this phone, or about to start on a prompt that waits.
+    var isBusy: Bool {
+        !approvals.isEmpty || sessions.contains { s in
+            s.mode == .direct && (s.status == .working || s.status == .needsYou || s.move == .pending || s.queue.contains { $0.held == nil })
+        }
+    }
 }
+
+/// What the notification says. It never holds the question or command itself, because iOS may show it on a locked screen.
+struct Alert: Equatable {
+    var title: String, text: String, hidden: String, session: String?
+
+    static func of(_ approvals: [Approval]) -> Alert? {
+        guard let one = approvals.first else { return nil }
+        if approvals.count == 1 {
+            let what = one.questions != nil ? "is waiting for your answer" : one.tool == "ExitPlanMode" ? "has a plan ready for you" : "needs your permission to go on"
+            return Alert(title: one.sessionTitle, text: "This agent \(what)", hidden: "An agent \(what)", session: one.sessionId)
+        }
+        let title = "\(approvals.count) \(approvals.allSatisfy { $0.questions != nil } ? "questions" : "requests") are waiting"
+        let sessions = approvals.map(\.sessionId).unique { $0 }
+        return Alert(title: title, text: approvals.map(\.sessionTitle).unique { $0 }.joined(separator: ", "), hidden: title, session: sessions.count == 1 ? sessions[0] : nil)
+    }
+}
+
+extension Array {
+    /// The first of each. A list must never show the same id twice.
+    func unique<Key: Hashable>(_ key: (Element) -> Key) -> [Element] { var seen = Set<Key>(); return filter { seen.insert(key($0)).inserted } }
+}
+
 struct Item: Equatable { var id: String, kind: String, text: String, tool: String? = nil, toolId: String? = nil, failed = false, time: String? = nil }
 
 /// What a session can be set to, and what it's set to now. The Mac sends the wording too.
@@ -134,8 +172,11 @@ enum Wire {
                 return Session(id: id, title: text(s["title"]), project: text(s["project"]), path: text(s["path"]),
                                status: Status(rawValue: text(s["status"])) ?? .idle, mode: PromptMode(rawValue: text(s["promptMode"])) ?? .blocked,
                                fromPhone: flag(s["startedFromPhone"]), updatedAt: s["updatedAt"] as? Double ?? 0, error: s["error"] as? String,
-                               closed: flag(s["closed"]), note: s["note"] as? String, agents: s["agents"] as? Int ?? 0)
-            },
+                               closed: flag(s["closed"]), note: s["note"] as? String, agents: s["agents"] as? Int ?? 0,
+                               move: Move(rawValue: text(s["move"])), queue: list(s["queue"]).compactMap { q in
+                                   (q["id"] as? String).map { Queued(id: $0, text: text(q["text"]), held: q["held"] as? String) }
+                               }.unique(\.id), canBackground: flag(s["canBackground"]))
+            }.unique(\.id),
             approvals: list(json["approvals"]).compactMap { a in
                 guard let id = a["id"] as? String, let session = a["sessionId"] as? String else { return nil }
                 return Approval(id: id, sessionId: session, sessionTitle: text(a["sessionTitle"]), project: text(a["project"]), tool: text(a["tool"]), detail: text(a["detail"]),
@@ -143,7 +184,7 @@ enum Wire {
                                     Question(text: text(q["question"]), choices: list(q["options"]).map { Choice(label: text($0["label"]), description: $0["description"] as? String) },
                                              many: flag(q["multiSelect"]))
                                 })
-            })
+            }.unique(\.id))
     }
 
     static func setup(_ json: Object) -> Setup {
@@ -154,7 +195,7 @@ enum Wire {
                      model: json["model"] as? String, effort: json["effort"] as? String, mode: json["mode"] as? String, note: json["note"] as? String,
                      commands: list(json["commands"]).compactMap { c in
                          (c["name"] as? String).map { Setup.Command(name: $0, detail: text(c["detail"]), hint: text(c["hint"]), aliases: c["aliases"] as? [String] ?? []) }
-                     })
+                     }.unique(\.id))
     }
 
     static func usage(_ json: Object) -> Usage {
@@ -172,13 +213,13 @@ enum Wire {
         list(value).compactMap { a in
             (a["id"] as? String).map { Agent(id: $0, name: a["name"] as? String ?? "Agent", task: text(a["task"]), doing: a["doing"] as? String, steps: a["steps"] as? Int ?? 0,
                                              state: Agent.State(rawValue: text(a["state"])) ?? .done, startedAt: a["startedAt"] as? Double ?? 0) }
-        }
+        }.unique(\.id)
     }
 
     static func items(_ value: Any?) -> [Item] {
         list(value).compactMap { i in
             (i["id"] as? String).map { Item(id: $0, kind: text(i["kind"]), text: text(i["text"]), tool: i["tool"] as? String, toolId: i["toolId"] as? String, failed: flag(i["failed"]), time: i["time"] as? String) }
-        }
+        }.unique(\.id)
     }
 
     static func event(_ data: Data) -> Event? {

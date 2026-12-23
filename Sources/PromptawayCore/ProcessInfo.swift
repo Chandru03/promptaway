@@ -2,7 +2,8 @@ import Darwin
 
 /// What macOS says about another process of this user.
 enum Processes {
-    static func isAlive(_ pid: Int32) -> Bool { kill(pid, 0) == 0 || errno == EPERM }
+    /// False too for a process that has exited but whose parent hasn't noticed yet.
+    static func isAlive(_ pid: Int32) -> Bool { kill(pid, 0) == 0 ? parent(pid) != nil : errno == EPERM }
 
     static func parent(_ pid: Int32) -> Int32? {
         var info = proc_bsdinfo()

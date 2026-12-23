@@ -36,12 +36,12 @@ const outbox = {
       for (const entry of this.all()) {
         if (entry.failed) continue;
         const path = entry.session ? `/api/sessions/${entry.session}/prompt` : '/api/sessions';
-        const result = await call(path, { text: entry.text, id: entry.id, folder: entry.folder, copy: entry.copy });
+        const result = await call(path, { text: entry.text, id: entry.id, folder: entry.folder });
         if (result.offline) break;
         if (result.error) { this.save(this.all().map((e) => (e.id === entry.id ? { ...e, failed: result.error } : e))); render(); continue; }
         this.remove(entry.id);
         if (entry.session !== result.session) {
-          // The prompt went to a copy or a new session. Point later prompts and the open screen at it.
+          // A new session has its id now. Point later prompts and the open screen at it.
           this.save(this.all().map((e) => (e.session === entry.session && entry.session ? { ...e, session: result.session } : e)));
           if (current === (entry.session || 'new')) open(result.session, true);
         }
@@ -185,7 +185,6 @@ function merge(more) {
 }
 
 const session = () => state?.sessions.find((s) => s.id === current);
-const copying = new Set();   // sessions the person chose to continue in a copy
 function renderChat() {
   show('chat');
   const s = session(), root = $('chat');
@@ -197,36 +196,43 @@ function renderChat() {
         el('div', {}, el('h1', { id: 'title' }), el('p', { id: 'where' }))),
       el('div', { class: 'log', id: 'log' }), el('div', { id: 'asks' }),
       el('div', { class: 'composer' }, el('p', { class: 'hint', id: 'hint' }),
-        el('button', { class: 'button', id: 'copy', onclick: () => { copying.add(current); render(); } }, 'Continue in a copy'), el('div', { class: 'field' }, box,
+        el('button', { class: 'button main', id: 'move', onclick: () => act('move', { now: session()?.move !== 'busy' }) }), el('button', { class: 'button', id: 'movenow', onclick: () => act('move', { now: true }) }, 'Stop Claude and continue now'),
+        el('button', { class: 'button', id: 'below', onclick: () => act('background') }, 'Run in background'), el('div', { class: 'field' }, box,
         el('button', { class: 'round halt', id: 'halt', 'aria-label': 'Stop Claude', onclick: halt }, icon(ICONS.stop)),
         el('button', { class: 'round', id: 'send', 'aria-label': 'Send prompt', onclick: send }, icon(ICONS.send)))));
   }
   $('title').textContent = s?.title || (current === 'new' ? 'New session' : 'Session closed');
   $('where').textContent = s ? s.path : '';
   const hint = !s ? (current === 'new' ? 'Starting on your Mac' : 'This session was closed on your Mac.')
-    : s.status === 'waitingAtMac' ? 'Claude is waiting for an answer in the window where this session is open. Only your Mac can answer it.'
-    : s.promptMode === 'blocked' ? s.note || 'Claude is working in this session on your Mac. You can follow along here.'
-    : s.promptMode === 'copy' ? (copying.has(current) ? 'Your next prompt starts a copy. The session on your Mac stays as it is.'
-      : s.note || 'This session isn’t connected to your phone, so you can only follow it here.')
+    : s.promptMode !== 'direct' ? (s.note || 'This session can’t be prompted from your phone right now.') + (s.status === 'waitingAtMac' ? ' Claude is waiting for an answer on your Mac. Moving now drops that request.' : '')
+    : s.move === 'pending' ? 'This session moves to your phone when Claude finishes this turn. Prompts wait until then. Stop moves it now.'
     : s.closed ? 'This session is closed on your Mac. Your prompt opens it again, in the same conversation.' : '';
-  const locked = s?.promptMode === 'copy' && !copying.has(current);
-  document.querySelector('.field').hidden = locked; $('copy').hidden = !locked;
+  document.querySelector('.field').hidden = !!s && s.promptMode !== 'direct';
+  $('move').hidden = !s?.move || s.move === 'pending' || s.status === 'waitingAtMac';
+  $('move').textContent = s?.move === 'busy' ? 'Continue here when Claude finishes' : 'Continue on this phone';
+  $('movenow').hidden = s?.move !== 'busy';
+  $('below').hidden = !s?.canBackground;
   $('hint').textContent = hint; $('hint').hidden = !hint;
   buttons(); renderAsks(); renderLog();
 }
 function buttons() {
   const s = session(), box = document.querySelector('.field textarea');
-  $('send').disabled = !s || s.promptMode === 'blocked' || !box.value.trim();
+  const pushes = !box.value.trim() && s?.queue?.length, busy = s?.status === 'working' || s?.status === 'needsYou';
+  $('send').disabled = !s || s.promptMode !== 'direct' || !(box.value.trim() || pushes);
+  $('send').setAttribute('aria-label', pushes ? 'Send waiting prompt now' : busy ? 'Queue prompt' : 'Send prompt');
+  box.placeholder = busy ? 'Queue a prompt' : 'Ask Claude';
   $('halt').hidden = !(s?.promptMode === 'direct' && (s.status === 'working' || s.status === 'needsYou'));
 }
 const grow = (box) => { box.style.height = 'auto'; box.style.height = box.scrollHeight + 'px'; };
 function send() {
   const box = document.querySelector('.field textarea'), text = box.value.trim();
-  if (!text || $('send').disabled) return;
+  if ($('send').disabled) return;
+  if (!text) return act(`queue/${session().queue[0].id}/now`);     // sending again pushes the first waiting prompt through
   box.value = ''; grow(box);
-  outbox.add({ id: uid(), session: current, text, copy: session()?.promptMode === 'copy' });
+  outbox.add({ id: uid(), session: current, text });
   render(); renderLog(true);
 }
+async function act(what, body = {}) { const r = await call(`/api/sessions/${current}/${what}`, body); if (r.error) toast(r.error); }
 async function halt() { const r = await call(`/api/sessions/${current}/stop`, {}); if (r.error) toast(r.error); }
 
 /* Conversation. Nodes are reused, so long conversations stay smooth. */
@@ -250,6 +256,8 @@ function renderLog(jump) {
   for (const entry of outbox.all()) if (entry.session === current || (!entry.session && current === 'new'))
     wanted.push(el('div', { class: 'me unsent' }, entry.text, el('small', {}, entry.failed ? `Not sent. ${entry.failed}` : online ? 'Sending' : 'Will send when your Mac is back'),
       entry.failed ? el('div', { class: 'redo' }, el('button', { onclick: () => outbox.retry(entry.id) }, 'Try again'), el('button', { onclick: () => { outbox.remove(entry.id); render(); } }, 'Remove')) : null));
+  for (const q of s?.queue || []) wanted.push(el('div', { class: 'me unsent' }, q.text, el('small', {}, q.held || 'Waiting for Claude to finish'),
+    el('div', { class: 'redo' }, el('button', { onclick: () => act(`queue/${q.id}/now`) }, 'Send now'), el('button', { onclick: () => act(`queue/${q.id}/remove`) }, 'Remove'))));
   if (s?.error) wanted.push(el('p', { class: 'error' }, s.error));
   if (s?.status === 'working' && !draft.trim()) wanted.push(el('div', { class: 'thinking' }, el('i', { class: 'mark working' }), 'Claude is working'));
   if (!wanted.length && s) wanted.push(el('p', { class: 'note' }, 'Messages will appear here.'));

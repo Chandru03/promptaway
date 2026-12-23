@@ -185,12 +185,12 @@ final class HTTPConnection {
     }
 
     /// Server-sent events. A regular ping lets both sides notice a dead connection quickly.
-    func startStream(onClosed: @escaping () -> Void) {
+    func startStream(ping: Double = 15, onClosed: @escaping () -> Void) {
         guard !closed else { return onClosed() }
         streaming = true
         streamClosed = onClosed
         push(head(200, ["Content-Type": "text/event-stream", "Connection": "keep-alive"]))
-        arm(after: 15, repeating: true) { [weak self] in self?.push(Data("data: {\"type\":\"ping\"}\n\n".utf8)) }
+        arm(after: ping, repeating: true) { [weak self] in self?.push(Data("data: {\"type\":\"ping\"}\n\n".utf8)) }
     }
 
     func sendEvent(_ json: Data) { push(Data("data: ".utf8) + json + Data("\n\n".utf8)) }

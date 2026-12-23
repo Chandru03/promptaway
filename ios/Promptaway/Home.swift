@@ -16,6 +16,7 @@ struct Home: View {
     let twoPane: Bool
     var onHide: (() -> Void)?
     @State private var starting = false
+    @State private var typing = false
     private static let groups: [(name: String, kinds: [Status], closed: Bool)] = [
         ("Needs you", [.needsYou, .waitingAtMac], false), ("Working", [.working], false), ("Ready for a prompt", [.idle], false), ("Closed on your Mac", [.idle], true)]
 
@@ -41,7 +42,8 @@ struct Home: View {
             .animation(Theme.bouncy, value: sessions.map { $0.id + $0.status.rawValue + ($0.closed ? "closed" : "") })
         }
         .overlay(alignment: .bottomTrailing) {
-            if !sessions.isEmpty {
+            // Not over the list while someone types beside it.
+            if !sessions.isEmpty, !typing || starting {
                 Button { starting = true } label: {
                     HStack(spacing: 10) { Icon(.plus).frame(width: 22, height: 22); Text("New session").face(.label) }
                         .padding(.leading, 18).padding(.trailing, 22).frame(minHeight: 60)
@@ -49,6 +51,8 @@ struct Home: View {
                 .buttonStyle(Pressable(tone: .lamp, corner: 20)).padding(16)
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in typing = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in typing = false }
         .sheet(isPresented: $starting) {
             NewSession(folders: sessions.reduce(into: []) { if !$0.contains($1.path) { $0.append($1.path) } }) { folder, text, picks in
                 starting = false
@@ -60,6 +64,7 @@ struct Home: View {
 
 private struct Header: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openURL) private var openURL
     let onHide: (() -> Void)?
     @State private var leaving = false
     @State private var usage = false
@@ -78,6 +83,8 @@ private struct Header: View {
             }
             Menu {
                 Button("Plan usage") { usage = true }
+                // iOS shows its own question only once. After that, only its settings can change it.
+                if model.isSilent { Button("Turn on notifications") { openURL(URL(string: UIApplication.openNotificationSettingsURLString)!) } }
                 Button("Unpair this phone", role: .destructive) { leaving = true }
             } label: { Icon(.more).frame(width: 24, height: 24).frame(width: 48, height: 48).contentShape(Rectangle()) }
                 .foregroundStyle(Theme.ink).accessibilityLabel("More")

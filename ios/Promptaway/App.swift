@@ -46,6 +46,13 @@ struct Root: View {
             #endif
             await model.stayConnected(phase != .background)
         }
+        .onChange(of: phase, initial: true) { _, now in
+            switch now {
+            case .inactive: model.leaving()
+            case .background: model.left()
+            default: model.returned()
+            }
+        }
         #if DEBUG
         .task {
             guard let folder = ProcessInfo.processInfo.environment["PROMPTAWAY_SCREENS"], !Self.drawing, let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }

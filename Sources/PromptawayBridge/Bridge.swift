@@ -13,7 +13,8 @@ final class Bridge {
     private var asked: String?                  // VS Code's own question about models and agents
     private var changes: Set<String> = []       // VS Code's requests that change a setting
     private var facts: [String: Any]?, mode: String?
-    private var tasks: [String: [String: Any]] = [:]       // what Claude is running beside the conversation
+    private var tasks: [String: [String: Any]] = [:]       // what Claude is running, for an app that joins later
+    private var background: [String: Any]?      // Claude's own list of what keeps running after the turn
     private var app: Int32 = -1, watching = false, queued = 0
     private var listener: Int32 = -1, path = ""
     private let relay = DispatchSemaphore(value: 0)
@@ -86,7 +87,7 @@ final class Bridge {
             lock.lock(); let expected = asked != nil || !changes.isEmpty; lock.unlock()
             if expected, let reply = parse(line)?["response"] as? [String: Any], let id = reply["request_id"] as? String { learn(reply, id) }
         case "system":
-            if line.has("\"permissionMode\"") || line.has("\"task_") || line.has("\"commands_changed\"") { follow(line) }
+            if line.has("\"permissionMode\"") || line.has("\"task_") || line.has("\"commands_changed\"") || line.has("\"background_tasks_changed\"") { follow(line) }
         case "assistant":
             setWorking(true)
             tell(["type": "assistant"])
@@ -134,7 +135,7 @@ final class Bridge {
     private func allowed(_ request: [String: Any]) -> [String: Any]? {
         guard let subtype = request["subtype"] as? String else { return nil }
         switch subtype {
-        case "interrupt", "get_settings": return ["subtype": subtype]
+        case "interrupt", "get_settings", "background_tasks": return ["subtype": subtype]
         case "get_usage": return ["subtype": subtype, "skip_behaviors": request["skip_behaviors"] as? Bool == true]
         case "set_model": return (request["model"] as? String).map { ["subtype": subtype, "model": $0] }
         case "set_permission_mode":
@@ -190,13 +191,20 @@ final class Bridge {
             lock.lock(); facts?["commands"] = commands; lock.unlock()
             tell(["type": "system", "subtype": "commands_changed", "commands": commands])
         }
+        if row["subtype"] as? String == "background_tasks_changed" {
+            lock.lock(); background = row; lock.unlock()
+            return tell(row)
+        }
         guard let id = row["task_id"] as? String else { return }
         row["prompt"] = nil         // can be long, and nobody needs it
         lock.lock()
         switch row["subtype"] as? String {
         case "task_started": tasks[id] = row
         case "task_notification": tasks[id] = nil
-        case "task_updated": if let status = (row["patch"] as? [String: Any])?["status"] as? String, status != "running", status != "pending" { tasks[id] = nil }
+        case "task_updated":
+            let patch = row["patch"] as? [String: Any]
+            if let status = patch?["status"] as? String, status != "running", status != "pending" { tasks[id] = nil }
+            else if let moved = patch?["is_backgrounded"] as? Bool { tasks[id]?["is_backgrounded"] = moved }
         default: break
         }
         lock.unlock()
@@ -253,8 +261,9 @@ final class Bridge {
         lock.lock()
         let old = app
         app = client; watching = false; queued = 0
-        let hello: [String: Any] = ["type": "bridge_hello", "working": working, "pending": pending.values.compactMap(parse), "setup": true, "usage": true]
-        let more = [setup].compactMap { $0 } + tasks.values
+        let hello: [String: Any] = ["type": "bridge_hello", "working": working, "pending": pending.values.compactMap(parse), "setup": true, "usage": true,
+                                    "tasks": Array(tasks.values) + [background].compactMap { $0 }]
+        let more = [setup].compactMap { $0 }
         lock.unlock()
         if old >= 0 { shutdown(old, SHUT_RDWR) }
         tell(hello)

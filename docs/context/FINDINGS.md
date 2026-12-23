@@ -33,6 +33,9 @@ Facts that took effort to learn. Checked on 2026-12-23 with Claude Code 2.1.312 
 - Terminal sessions have no such setting. Ideas not tried: channels (research preview), or the session's documented message socket, which can't approve anything.
 - `proc_pidpath` fails while a running program's file is missing, works again once a file is back at the same path, and follows a moved folder.
 - After Promptaway restarts, its old `claude` lives on for a moment under process 1. Remember our process ids, or it looks like someone else's session.
+- When VS Code's Claude is closed with SIGTERM, the tab stays and its next message starts Claude again with `--resume`, using the wrapper setting as it is now. So a session from before Connect becomes connected without a reload.
+- An exited process whose parent hasn't collected it still answers `kill(pid, 0)`. `proc_pidinfo` fails for it.
+- A process can exit between two looks at it. Check that it's alive right before deciding it's someone else's, or its session flashes as read-only.
 - Each bridge uses about 3.4 to 4.1 MB.
 
 ## Android
@@ -40,6 +43,9 @@ Facts that took effort to learn. Checked on 2026-12-23 with Claude Code 2.1.312 
 - Compose lists hold their place when a row is added, so a new message lands out of view in a reversed list. Call `requestScrollToItem(0)`.
 - Accessibility tools can't see the text field's placeholder. Look for the "Prompt" label.
 - The Z Fold 8's cover is 475 x 751 dp and its inner screen 932 x 704 dp.
+- A `LazyColumn` with two equal keys closes the app. The same conversation can be open twice on the Mac, so ids aren't unique by nature. The Mac now lists each once.
+- A foreground service still gets network in Doze (tested on Android 16). Start it with `startService` from `onStop`, then `startForeground`. `startForegroundService` closes the app if it's stopped before it's up.
+- An emulator without a PIN has no lock screen, so waking it returns straight to the app.
 - Some Wi-Fi networks stop devices reaching each other. Tailscale still works there, for the app and for `adb connect`.
 
 ## Policy (Anthropic's legal and compliance page)
@@ -56,6 +62,9 @@ Facts that took effort to learn. Checked on 2026-12-23 with Claude Code 2.1.312 
 - SwiftPM's `Bundle.module` doesn't suit a signed app, so the build script copies `web/` into Resources.
 
 ## iOS (checked with Xcode 27.3)
+- `BGContinuedProcessingTask` (iOS 26) must be asked for while the app is still in front, so we do it when the app becomes inactive, not when it's in the background. Its id must start with the bundle id and be listed in Info.plist, where a `.*` ending is allowed. It isn't available to the Mac build that draws the screens. On iOS 27.3 it was granted at once and needed no entitlement, also with a free Apple account. It shows in the Dynamic Island with a button to stop it.
+- `devicectl device process launch --console` shows what the app prints, also in the background, and launching `com.apple.Preferences` puts our app out of sight. That tests notifications without touching the phone. Look for a Focus (the bed or moon icon) before deciding that a notification is missing.
+- In a text field that grows, the return key types a new line instead of calling `onSubmit`, so the question field watches for one. From SwiftUI's known behaviour, not yet tried on a phone.
 - A free Apple account can have 3 of its apps on a phone at once, and each stops opening after 7 days until it's installed again. `scripts/install-ios.sh` does that.
 - `URLSession`'s `bytes.lines` also splits on characters such as U+2028, which may appear inside our JSON. Split on the newline byte instead.
 - A request's timeout also covers connecting, so a 35 second one would hold up reconnecting to a Mac that's gone. Limit the opening separately.

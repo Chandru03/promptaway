@@ -1,0 +1,27 @@
+# 2026-12-24, Chandru: notifications, a crash, and the Mac's screen
+
+## Asked for
+- Notifications when Claude asks something, also with the phone locked (agreed the day before).
+- "Is it possible to also implement a remote desktop feature for my Z Fold 8", like Nimvo. List its features, say what fits, suggest what to build first. **Don't build anything yet.**
+
+## Changed
+- Android notifications: `Watch.kt`, and `GET /api/events?quiet=1` on the Mac.
+- While a question is open, the prompt field is hidden, and the answer field stays above the keyboard with a Send key.
+- Fixed: the Android app closed itself when a conversation was open twice on the Mac. It happened three times on Chandru's Fold.
+- Fixed: a session could flash as read-only when its old process exited between two checks. Found because `shared_session.py` failed once in 132 looks.
+
+## What went wrong
+- Two test runs failed because Chandru, trying the new version on the Fold, moved the test's session to the phone and answered it. Test sessions show up in the installed app. That did prove moving and answering on the real phone.
+- My first check that tapping the notification works was wrong: it tapped a row in the app. The emulator needed a PIN.
+
+## Nimvo (nimvo.cwb.sh), from its site, guides and videos
+iPhone and iPad only, Mac companion for macOS 26. $24.99 a year or $49.99 once. No relay: same Wi-Fi, Tailscale or a VPN.
+- Screen: live picture up to 30 frames a second over Tailscale, zoom, several displays, an extra virtual display in the phone's shape, "use only" that display, lid closed on power, Mac sound.
+- Input: trackpad with Mac gestures, full Mac keyboard, screen as trackpad, touch mode, physical keyboard and mouse, a toolbar with own shortcuts that follows the app in front.
+- Half open: Mac on the upper half, keys or trackpad on the lower half. Also closed and fully open.
+- More: dictation, phone as the Mac's microphone, clipboard both ways, files to the Mac, unlock with Face ID, sleep and wake, widgets, Siri, watch.
+
+What we checked for building it: the Fold has low-latency hardware decoders for H.264, HEVC and AV1. This Mac is an M4 with ScreenCaptureKit and VideoToolbox. The app is signed with a fixed identity. From the network that evening, Tailscale reached the Fold only through a relay in Amsterdam, about 65 ms each way and back.
+
+## Next
+See STATUS.md.

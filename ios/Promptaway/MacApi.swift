@@ -32,6 +32,11 @@ struct MacApi {
     func messages(_ id: String) async -> Reply { await call(request("/api/sessions/\(Self.safe(id))/messages", timeout: 20)) }
     func prompt(_ id: String, _ body: Wire.Object) async -> Reply { await post("/api/sessions/\(Self.safe(id))/prompt", body) }
     func start(_ body: Wire.Object) async -> Reply { await post("/api/sessions", body) }
+    /// Closes a session where it's open on the Mac, so prompts work here. Closing can take the Mac 10 seconds.
+    func move(_ id: String, now: Bool) async -> Reply { await post("/api/sessions/\(Self.safe(id))/move", ["now": now]) }
+    func sendNow(_ id: String, _ prompt: String) async -> Reply { await post("/api/sessions/\(Self.safe(id))/queue/\(Self.safe(prompt))/now", [:]) }
+    func unqueue(_ id: String, _ prompt: String) async -> Reply { await post("/api/sessions/\(Self.safe(id))/queue/\(Self.safe(prompt))/remove", [:]) }
+    func background(_ id: String) async -> Reply { await post("/api/sessions/\(Self.safe(id))/background", [:]) }
     func stop(_ id: String) async -> Reply { await post("/api/sessions/\(Self.safe(id))/stop", [:]) }
     func answer(_ id: String, _ body: Wire.Object) async -> Reply { await post("/api/approvals/\(Self.safe(id))", body) }
     func change(_ id: String, _ picks: Picks) async -> Reply { await post("/api/sessions/\(Self.safe(id))/setup", picks.body) }
@@ -57,8 +62,9 @@ struct MacApi {
 
     /// Live updates, until the connection drops or the task is cancelled, which also closes the socket.
     /// The Mac pings every 15 seconds, so 35 quiet seconds mean the connection is dead.
-    func events(_ session: String?, receive: (Event) async -> Void) async throws {
-        let request = request("/api/events" + (session.map { "?session=\(Self.safe($0))" } ?? ""), timeout: 35)
+    /// A quiet stream is for an app that's out of sight: only changes worth a notification, and a ping every 2 minutes.
+    func events(_ session: String?, quiet: Bool = false, receive: (Event) async -> Void) async throws {
+        let request = request("/api/events" + (quiet ? "?quiet=1" : session.map { "?session=\(Self.safe($0))" } ?? ""), timeout: quiet ? 150 : 35)
         // The Mac answers at once. Without this limit, one that's gone would hold up the next try for 35 seconds.
         let opening = Task { try await Self.session.bytes(for: request) }
         let limit = Task { try await Task.sleep(for: .seconds(8)); opening.cancel() }

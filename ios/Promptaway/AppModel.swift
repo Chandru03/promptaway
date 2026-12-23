@@ -26,8 +26,8 @@ final class AppModel {
     var notice: String?
     /// Half-written prompts, kept per session.
     var typed: [String: String] = [:]
-    /// Sessions the person chose to continue in a copy. Never assumed.
-    var copying: Set<String> = []
+    /// The person was asked about notifications, and said no.
+    private(set) var isSilent = false
     /// The session list beside a conversation on a wide screen. Remembered between visits.
     var listHidden = false { didSet { storage.listHidden = listHidden } }
 
@@ -36,6 +36,8 @@ final class AppModel {
     @ObservationIgnored private var updates: Task<Void, Never>?
     @ObservationIgnored private var rest: Task<Void, Never>?
     @ObservationIgnored private let network = NWPathMonitor()
+    @ObservationIgnored private let watch = Watch()
+    @ObservationIgnored private var lastAct = Date.distantPast
 
     private var api: MacApi? { pairing.map { MacApi(host: $0.host, port: $0.port, token: $0.token) } }
     var session: Session? { mac?.sessions.first { $0.id == openId } }
@@ -49,6 +51,7 @@ final class AppModel {
             MainActor.assumeIsolated { self?.rest?.cancel() }
         }
         network.start(queue: .main)
+        watch.onOpen = { [weak self] id in self?.open(id) }
     }
 
     #if DEBUG
@@ -65,7 +68,7 @@ final class AppModel {
 
     // MARK: Connection
 
-    /// Runs only while the app is on screen. Leaving the app closes the connection, so it costs nothing in the background.
+    /// Runs only while the app is on screen.
     /// Root starts it again whenever the pairing or the open session changes.
     func stayConnected(_ active: Bool) async {
         guard active, let api else { online = false; return }
@@ -100,6 +103,7 @@ final class AppModel {
         if opening {
             // Load after the stream opens, so nothing falls in between.
             online = true; blocked = false
+            Task { await Watch.ask(); isSilent = await Watch.isSilent() }      // iOS shows its question only once
             if let id = openId, id != Self.new { Task { await load(id) } }
             flush()
         }
@@ -111,6 +115,19 @@ final class AppModel {
         case .agents(let id, let new): if id == openId, new != agents { agents = new }
         case .ping: break
         }
+    }
+
+    // MARK: Out of sight
+
+    /// The app is about to go out of sight. iOS only grants more time while the app is still in front.
+    func leaving() {
+        guard let api, let mac, mac.isBusy || lastAct.timeIntervalSinceNow > -15 else { return }
+        watch.prepare(api, seen: mac.approvals.map(\.id))
+    }
+    func left() { watch.start() }
+    func returned() {
+        watch.stop()
+        Task { isSilent = await Watch.isSilent() }
     }
 
     /// One change at a time, in order, with the Markdown read away from the main thread.
@@ -193,8 +210,8 @@ final class AppModel {
 
     // MARK: Prompts
 
-    func send(session: String?, folder: String? = nil, _ text: String, copy: Bool = false, picks: Picks? = nil) {
-        save(unsent + [Unsent(session: session, folder: folder, text: text.trimmingCharacters(in: .whitespacesAndNewlines), copy: copy, picks: picks)])
+    func send(session: String?, folder: String? = nil, _ text: String, picks: Picks? = nil) {
+        save(unsent + [Unsent(session: session, folder: folder, text: text.trimmingCharacters(in: .whitespacesAndNewlines), picks: picks)])
         if session == nil { open(Self.new) }
         flush()
     }
@@ -204,20 +221,20 @@ final class AppModel {
     private func save(_ list: [Unsent]) { unsent = list; storage.unsent = list }
 
     private func flush() {
+        if unsent.contains(where: { $0.failed == nil }) { lastAct = Date() }
         guard !sending else { return }
         sending = true
         Task {
             defer { sending = false }
             while let next = unsent.first(where: { $0.failed == nil }), let api {
-                var body: Wire.Object = ["id": next.id, "text": next.text, "copy": next.copy]
+                var body: Wire.Object = ["id": next.id, "text": next.text]
                 if let picks = next.picks { body.merge(picks.body) { $1 } }
                 let reply: Reply
                 if let session = next.session { reply = await api.prompt(session, body) } else { body["folder"] = next.folder ?? ""; reply = await api.start(body) }
                 switch reply {
                 case .ok(let json):
                     guard let target = json["session"] as? String else { return }
-                    // The prompt may have gone to a copy. Later prompts and the open screen follow it.
-                    save(unsent.filter { $0.id != next.id }.map { var u = $0; if next.session != nil, u.session == next.session { u.session = target }; return u })
+                    save(unsent.filter { $0.id != next.id })
                     let from = next.session ?? Self.new
                     if target != next.session, openId == from {
                         if let half = typed.removeValue(forKey: from) { typed[target] = half }
@@ -230,13 +247,25 @@ final class AppModel {
         }
     }
 
-    func stop(_ id: String) { Task { _ = await settled(api?.stop(id)) } }
+    /// Closes a session where it's open on the Mac and carries on with the same conversation here. False if it failed.
+    func move(_ id: String, now: Bool) async -> Bool { await act { await $0.move(id, now: now) } }
+    func sendNow(_ id: String, _ prompt: String) { Task { await act { await $0.sendNow(id, prompt) } } }
+    func unqueue(_ id: String, _ prompt: String) { Task { await act { await $0.unqueue(id, prompt) } } }
+    func background(_ id: String) { Task { await act { await $0.background(id) } } }
+    func stop(_ id: String) { Task { await act { await $0.stop(id) } } }
 
     /// False if it failed, so the buttons can be used again.
     func answer(_ approval: Approval, allow: Bool, answers: [String: String]? = nil) async -> Bool {
         var body: Wire.Object = ["allow": allow]
         if let answers { body["answers"] = answers }
-        return settled(await api?.answer(approval.id, body))
+        return await act { await $0.answer(approval.id, body) }
+    }
+
+    @discardableResult
+    private func act(_ call: (MacApi) async -> Reply) async -> Bool {
+        lastAct = Date()
+        guard let api else { return settled(nil) }
+        return settled(await call(api))
     }
 
     private func settled(_ reply: Reply?) -> Bool {
@@ -274,7 +303,8 @@ final class AppModel {
 
     func forget(_ message: String? = nil) {
         storage.pairing = nil       // also clears unsent prompts
-        mac = nil; online = false; unsent = []; typed = [:]; copying = []
+        mac = nil; online = false; unsent = []; typed = [:]
+        watch.stop()
         open(nil)
         pairing = nil
         if let message { notice = message }

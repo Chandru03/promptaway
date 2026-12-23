@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. The Android app and session sharing are on the branch `android-app`. The iPhone app is on `ios-app`, which starts from it, together with the Mac side of model, effort, mode, agents, skills and plan usage.
+Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. The Android app and session sharing are on the branch `android-app`. The iPhone app is on `ios-app`, which holds everything in `android-app` up to `dd56dc4`, together with the Mac side of model, effort, mode, agents, skills and plan usage.
 
 ## Works and was tested
 - Mac app: menu bar, main window, login item, restart after a crash
@@ -11,19 +11,26 @@ Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. 
 - **Skills on the phone** (Mac and iPhone): typing `/` lists that session's own skills and commands, also for a new session, and tapping one adds it to the prompt. Running one was tested live in a stand-in editor's session and in a new session. The list was checked as images.
 - **Plan usage on the phone** (Mac and iPhone): `/usage` in a session, or Plan usage in the main menu, opens a window with the limits, what used them and the account. Tested live on the Mac's side, and the window was checked as images.
 - A shared session stays promptable through dropped connections, crashes and restarts, and never gets two Claude processes. Tested with a stand-in editor.
+- **Moving a session to the phone** when it can't be joined, from VS Code or a terminal, at once or when its turn ends. Same conversation, no reload. Sending a message in the same VS Code tab takes it back, connected. Tested with the real extension in a separate profile and with a real terminal session.
+- **Prompts while Claude works:** queued, listed, removable, or sent now. Running commands can move to the background. Tested on the server and the phone page. On Android and iPhone the buttons are only built, checked as images (iPhone) and unit-tested.
+- **Notifications on Android** when an agent asks a question or needs permission, also with the phone locked. One: "This agent is waiting for your answer". Several: "3 questions are waiting". Tapping opens the question. Tested on the emulator with a PIN and in Doze, not yet on the Fold.
 - Phone page and Android app: pair, read, prompt, approve, stop. Prompts written while the Mac is unreachable are sent once when it returns.
 - Android on an emulator shaped like the Z Fold 8: two panes unfolded, one folded, a half-written prompt survives folding, and the session list can be hidden
 - The Android app on Chandru's Z Fold 8: paired over Tailscale, and the session list shows on the inner screen
 - iPhone app: builds and signs for a real iPhone. Its logic, pairing, live updates and refusals pass against the real server, run on the Mac. All screens were checked as images, light and dark, iPhone and iPad sizes.
 - The iPhone app on Hariharan's iPhone: scanned the code, paired and shows the sessions
+- **Notifications on the iPhone** (iOS 26 or later): with another app in front, iOS gave the extra time, the connection was still there after a minute, and a permission request arrived as a notification. Tested on Hariharan's iPhone with iOS 27.3.
 - Mac app memory: about 20 MB with sharing on. Idle CPU, measured before sharing was added: about 0.01 s in 35 s
 
 ## Not tested yet
+- **iPhone notifications** with the phone locked, how long iOS lets the app stay connected, the banner and sound themselves (Sleep Focus was on during the test), and tapping one
+- On a real iPhone: waiting prompts, moving a session, Run in background, and the Send key in a question
 - On a real iPhone: changing the model, effort or mode, the agent list, choosing a skill with `/`, and the usage window. Whether VS Code's own model label follows a change made on the phone.
 - On a real iPhone: sending a prompt in a shared session, answering Claude, and local network permission
 - Longer everyday use of a shared session in Chandru's VS Code
 - The Android scanner on a real code. Chandru's Fold is paired, but we didn't confirm how.
-- Half-open postures, questions and Deny on Android, and its battery use
+- Notifications on the Fold itself: Samsung's own battery rules, Tailscale while the phone sleeps, and the battery used
+- Half-open postures and Deny on Android
 - Whether Android's live connection closes in the background. The emulator showed 2 sockets left open, perhaps kept for reuse.
 - Long unattended runs, real sleep and wake, and very large conversations
 - Other people's Macs. The app isn't notarised.
@@ -34,28 +41,23 @@ Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. 
 - A session that was open in VS Code before the Mac app was updated can't have these changed until its window is reloaded. The phone says so.
 - If the phone is in the middle of a turn in a reopened session, opening it in VS Code at that moment isn't handled beyond VS Code's own warning.
 - If Promptaway's folder is moved while a session is open in VS Code, that session can't be joined until its window is reloaded. The same goes for a session started in the moment the app is being replaced.
-- Sessions in a terminal, or opened in VS Code before connecting, are read-only on the phone unless the person makes a copy.
+- Sessions in a terminal, or opened in VS Code before connecting, must be moved to the phone before it can prompt them. That stops commands they left running in the background, and VS Code says "Claude Code stopped unexpectedly. Send a message to continue this session."
+- After a session was used on the phone, the VS Code tab doesn't show those messages, though Claude remembers them. Not checked: whether reopening the tab shows them.
 - While VS Code is connected, Claude Code can't read open tabs or terminal output by itself.
 - Copies, new sessions and reopened sessions use the Mac's default Claude login.
-- No push notifications.
+- Notifications cover only agents that were busy when the app was closed, or started by a prompt just before. Sessions the phone can't prompt don't notify. The phone page has none.
+- **iPhone notifications are weaker than Android's.** iOS 26 and later may give the app more time while Claude works, shown on the Lock Screen, and can end it at any moment. Developers report that it pauses while a locked phone sleeps. Without that time, about 30 seconds are left. Only Apple's push service is dependable, which needs a paid developer account and a server of ours.
 - After a full restart, someone must log in to the Mac. Closing the lid makes it sleep.
 - "Allow for this session" isn't offered on the phone. Each request is allowed once.
 
 ## Next
-Chandru's requests from 2026-12-23, designed but no code yet:
-- **Notifications** when Claude asks something, also with the phone locked: "This agent is waiting for your answer", or "3 questions are waiting". Tapping opens the question, and the keyboard behaves when typing.
-- **Sending while Claude works:** queue the next message and show it as queued, send again to force it through at once, a visible Stop button, and a button to move the running task to the background.
-- **Also:** a session that can't be prompted still shows a text field on Android. Hide it.
-
-Design:
-- `Hub` holds the queue and saves it, so it can be seen, removed and kept through a restart. It sends the next message when the turn ends. "Send now" interrupts, then sends that one first.
-- "Run in background" shows only while a command can be moved. The bridge must pass on the task messages and allow `background_tasks`.
-- Notifications: Chandru agreed that Android stays connected in the background only while a session is working or waiting for an answer, through a foreground service, then disconnects. That connection gets only changes that matter, with rare pings. Notifications hide the question's text on the lock screen.
+Asked for by Chandru on 2026-12-24, researched but not started, waiting for a decision:
+- **The Mac's screen on the Fold**, with a Mac keyboard and trackpad on the lower half when it stands half open, like Nimvo (iPhone only). See the log note of that day.
 
 Then:
 1. Use the Android app over Tailscale for a few days, with VS Code connected.
 2. Go through the untested list on Hariharan's iPhone (Hariharan).
-3. Sharing for terminal sessions.
+3. Live sharing for terminal sessions, so they needn't move.
 
 ## Open questions
 - Will this be released publicly? That decides on a relay instead of Tailscale, notarisation, and asking Anthropic in writing whether this kind of app is allowed.

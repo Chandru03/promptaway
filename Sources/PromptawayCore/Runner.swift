@@ -9,6 +9,8 @@ protocol Conversation: AnyObject {
     func send(prompt: String) -> Bool
     func answer(_ requestId: String, _ response: [String: Any])
     func interrupt()
+    /// Moves running commands to the background, so the turn can go on.
+    func background()
 }
 
 /// Turns Claude's output into events. The hub's queue only.
@@ -21,6 +23,7 @@ final class ClaudeStream {
         case failed(String)
         case setup          // the settings changed, or are known now
         case agents
+        case tasks
         case ended
     }
 
@@ -30,10 +33,14 @@ final class ClaudeStream {
     private(set) var setup = Setup()
     private(set) var agents: [AgentRun] = []
     private(set) var account: [String: Any] = [:]
-    /// A bridge from before this feature would never answer.
-    private(set) var tellsUsage = true
+    /// A bridge from before these features would never answer.
+    private(set) var tellsUsage = true, movesTasks = true
     /// Agents can keep going after the turn ends, and closing Claude would stop them.
     var isBusy: Bool { isWorking || agents.contains { $0.state == "working" } }
+    private var foreground: Set<String> = [], backgroundCount = 0
+    var canBackground: Bool { isWorking && movesTasks && !foreground.isEmpty }
+    /// Commands still running after their turn. Closing Claude would stop them.
+    var hasBackground: Bool { backgroundCount > 0 }
     private var waiting: [String: (Result<[String: Any], HubError>) -> Void] = [:]
     private var over = false
     private let queue: DispatchQueue
@@ -153,6 +160,7 @@ final class ClaudeStream {
                 if setup.isKnown, setup != before { onEvent(.setup) }
             }
             if AgentRun.follow(row, &agents) { onEvent(.agents) }
+            task(row)
         case "bridge_setup": learn(row, mode: row["mode"])
         case "control_request":
             guard let id = row["request_id"] as? String, let request = row["request"] as? [String: Any] else { return }
@@ -163,8 +171,10 @@ final class ClaudeStream {
             }
         case "bridge_hello":
             setWorking(row["working"] as? Bool == true)
+            (row["tasks"] as? [[String: Any]])?.forEach(handle)
             (row["pending"] as? [[String: Any]])?.forEach(handle)
             tellsUsage = row["usage"] as? Bool == true
+            movesTasks = row["tasks"] != nil
             if row["setup"] as? Bool != true {
                 // The bridge started before this feature existed, and it lives as long as its session.
                 setup = Setup(note: "To choose the model, effort and mode from your phone, reload this session's VS Code window once: press Cmd+Shift+P and choose Reload Window.")
@@ -188,11 +198,27 @@ final class ClaudeStream {
             }
             stopping = false
             if AgentRun.settle(&agents) { onEvent(.agents) }
+            foreground = []
             setWorking(false)
         case "assistant":
             setWorking(true)
         default: break
         }
+    }
+
+    /// Follows running commands, to know what can move to the background and what's still there after the turn.
+    private func task(_ row: [String: Any]) {
+        let before = (foreground, backgroundCount), id = row["task_id"] as? String ?? ""
+        switch row["subtype"] as? String {
+        case "task_started": if row["is_backgrounded"] as? Bool != true { foreground.insert(id) }
+        case "task_updated":
+            let patch = row["patch"] as? [String: Any]
+            if patch?["is_backgrounded"] as? Bool == true || patch?["end_time"] != nil { foreground.remove(id) }
+        case "task_notification": foreground.remove(id)
+        case "background_tasks_changed": backgroundCount = (row["tasks"] as? [[String: Any]])?.filter { $0["ambient"] as? Bool != true }.count ?? 0
+        default: return
+        }
+        if before != (foreground, backgroundCount) { onEvent(.tasks) }
     }
 }
 
@@ -270,6 +296,8 @@ final class Runner: Conversation {
         stream.stopping = true
         write(["type": "control_request", "request_id": UUID().uuidString, "request": ["subtype": "interrupt"]])
     }
+
+    func background() { write(["type": "control_request", "request_id": UUID().uuidString, "request": ["subtype": "background_tasks"]]) }
 
     /// Closing input lets Claude finish writing and exit cleanly.
     func finish() {

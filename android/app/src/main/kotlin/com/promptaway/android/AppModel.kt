@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Build
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,8 +46,10 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         private set
     fun hideList(hide: Boolean) { listHidden = hide; storage.listHidden = hide }
 
-    /** Sessions the person chose to continue in a copy. Never assumed. */
-    val copying = mutableStateMapOf<String, Boolean>()
+    /** Raised once, when this phone first reaches its Mac, and again from the menu. */
+    var askToNotify by mutableStateOf(false)
+    var askedToNotify by mutableStateOf(storage.askedToNotify); private set
+    fun didAskToNotify() { askToNotify = false; askedToNotify = true; storage.askedToNotify = true }
 
     private var api = pairing?.let { MacApi(it.host, it.port, it.token) }
     private val sending = Mutex()
@@ -60,7 +63,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     // Connection
 
-    /** Runs only while the app is on screen. Leaving the app closes the connection, so it costs nothing in the background. */
+    /** Runs only while the app is on screen. */
     suspend fun stayConnected() {
         val nudge = Channel<Unit>(Channel.CONFLATED)
         val networks = getApplication<Application>().getSystemService(ConnectivityManager::class.java)
@@ -99,9 +102,19 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private var lastAct = -60_000L
+    /** Leaves a small connection behind if an agent is busy, or is about to be because of something just done here. */
+    fun leave() {
+        val mac = mac ?: return
+        if (pairing != null && (mac.isBusy || SystemClock.elapsedRealtime() - lastAct < 15_000)) Watch.start(getApplication(), mac.approvals.map { it.id })
+    }
+
     private suspend fun receive(event: Event) {
         when (event) {
-            is Event.State -> mac = event.state
+            is Event.State -> {
+                mac = event.state
+                if (!askedToNotify && !Watch.allowed(getApplication())) askToNotify = true
+            }
             is Event.Items -> if (event.session == openId) update(event.session) { it.added(event.items) }
             is Event.Draft -> if (event.session == openId) update(event.session) { it.drafted(event.reset, event.text) }
             Event.Ping -> Unit
@@ -140,8 +153,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     // Prompts
 
-    fun send(session: String?, folder: String?, text: String, copy: Boolean = false) {
-        save(unsent + Unsent(UUID.randomUUID().toString(), session, folder, text.trim(), copy = copy))
+    fun send(session: String?, folder: String?, text: String) {
+        save(unsent + Unsent(UUID.randomUUID().toString(), session, folder, text.trim()))
         if (session == null) open(NEW)
         flush()
     }
@@ -151,19 +164,19 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     private fun save(list: List<Unsent>) { unsent = list; storage.unsent = list }
 
     private fun flush() {
+        if (unsent.any { it.failed == null }) lastAct = SystemClock.elapsedRealtime()
         viewModelScope.launch {
             if (!sending.tryLock()) return@launch
             try {
                 while (true) {
                     val next = unsent.firstOrNull { it.failed == null } ?: break
-                    val body = JSONObject().put("id", next.id).put("text", next.text).put("copy", next.copy)
+                    val body = JSONObject().put("id", next.id).put("text", next.text)
                     val reply = if (next.session != null) api?.post("/api/sessions/${next.session}/prompt", body)
                                 else api?.post("/api/sessions", body.put("folder", next.folder))
                     when (reply) {
                         is Reply.Ok -> {
                             val target = reply.json.getString("session")
-                            // The prompt may have gone to a copy. Later prompts and the open screen follow it.
-                            save(unsent.filter { it.id != next.id }.map { if (next.session != null && it.session == next.session) it.copy(session = target) else it })
+                            save(unsent.filter { it.id != next.id })
                             if (target != next.session && openId == (next.session ?: NEW)) {
                                 typed.remove(openId!!)?.let { typed[target] = it }
                                 open(target)
@@ -177,6 +190,11 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Closes a session where it's open on the Mac and carries on with the same conversation here. */
+    fun move(id: String, now: Boolean, done: () -> Unit) = act(done) { it.post("/api/sessions/$id/move", JSONObject().put("now", now)) }
+    fun sendNow(id: String, prompt: String) = act { it.post("/api/sessions/$id/queue/$prompt/now", JSONObject()) }
+    fun unqueue(id: String, prompt: String) = act { it.post("/api/sessions/$id/queue/$prompt/remove", JSONObject()) }
+    fun background(id: String) = act { it.post("/api/sessions/$id/background", JSONObject()) }
     fun stop(id: String) = act { it.post("/api/sessions/$id/stop", JSONObject()) }
 
     /** Returns through [done] so the buttons can be used again if it failed. */
@@ -185,6 +203,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun act(done: () -> Unit = {}, call: suspend (MacApi) -> Reply) {
+        lastAct = SystemClock.elapsedRealtime()
         viewModelScope.launch {
             when (val reply = api?.let { call(it) }) {
                 is Reply.Refused -> { messages.trySend(reply.message); done() }
@@ -216,6 +235,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         api = null; mac = null; online = false; unsent = emptyList(); typed.clear()
         open(null)
         pairing = null
+        askToNotify = false; askedToNotify = false
         message?.let { messages.trySend(it) }
     }
 }

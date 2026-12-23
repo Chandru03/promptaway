@@ -17,6 +17,8 @@ public final class Store {
         var available = true
         var allowLocalNetwork = false
         var picks: [String: Setup.Picks]?        // session id -> model, effort and mode, so it opens again the way it was
+        var queues: [String: [QueuedPrompt]]?    // by session
+        var moving: [String]?                    // sessions to take over when their turn ends
         var running: [String: String]?           // our own Claude processes and their sessions, in case we restart
     }
 

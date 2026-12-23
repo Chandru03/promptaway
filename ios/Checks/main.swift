@@ -67,6 +67,30 @@ check("state", state.readiness.awake && !state.readiness.power && state.approval
 check("unknown modes can't be prompted", state.sessions[0].mode == .blocked && state.sessions[0].status == .idle && state.sessions[0].error == nil)
 let two = Wire.state(Wire.object(Data(#"{"sessions":[{"id":"a","promptMode":"direct","closed":true},{"id":"b","promptMode":"copy","note":"Why"}]}"#.utf8))).sessions
 check("closed sessions and reasons", two.map(\.closed) == [true, false] && two.map(\.note) == [nil, "Why"])
+// Waiting prompts, moving and notifications, as in the Android app's tests
+let moves = Wire.state(Wire.object(Data("""
+{"sessions":[{"id":"a","promptMode":"direct","canBackground":true,"queue":[{"id":"q1","text":"first"},{"id":"q2","text":"second","held":"Stopped"}]},
+{"id":"b","promptMode":"copy","move":"ready","note":"Why"},{"id":"c","promptMode":"blocked","move":"brandNew"}]}
+""".utf8))).sessions
+check("waiting prompts are read", moves[0].queue == [Queued(id: "q1", text: "first", held: nil), Queued(id: "q2", text: "second", held: "Stopped")] && moves[0].canBackground && moves[0].move == nil)
+check("a session can offer to move, and an unknown kind of move offers nothing", moves[1].move == .ready && moves[1].queue.isEmpty && moves[2].move == nil)
+let twice = Wire.state(Wire.object(Data("""
+{"sessions":[{"id":"a","title":"one","queue":[{"id":"q","text":"x"},{"id":"q","text":"x"}]},{"id":"a","title":"two"}],"approvals":[{"id":"p","sessionId":"a"},{"id":"p","sessionId":"a"}]}
+""".utf8)))
+check("repeated ids never reach a list", twice.sessions.map(\.title) == ["one"] && twice.sessions[0].queue.count == 1 && twice.approvals.count == 1 && Wire.items([["id": "i"], ["id": "i"]]).count == 1)
+func asks(_ id: String, _ session: String, _ tool: String = "AskUserQuestion", question: Bool = true) -> Approval {
+    Approval(id: id, sessionId: session, sessionTitle: "Title of \(session)", project: "p", tool: tool, detail: "secret command", questions: question ? [] : nil)
+}
+check("nothing waits, nothing is said", Alert.of([]) == nil)
+check("one question", Alert.of([asks("1", "a")]) == Alert(title: "Title of a", text: "This agent is waiting for your answer", hidden: "An agent is waiting for your answer", session: "a"))
+check("one permission or plan", Alert.of([asks("1", "a", "Bash", question: false)])?.text == "This agent needs your permission to go on" && Alert.of([asks("1", "a", "ExitPlanMode", question: false)])?.text == "This agent has a plan ready for you")
+let several = Alert.of([asks("1", "a"), asks("2", "b"), asks("3", "b")]), mixed = Alert.of([asks("1", "a"), asks("2", "b", "Bash", question: false)])
+check("several say how many and where", several?.title == "3 questions are waiting" && several?.text == "Title of a, Title of b" && several?.session == nil && Alert.of([asks("2", "b"), asks("3", "b")])?.session == "b")
+check("a notification never holds the request", mixed?.title == "2 requests are waiting" && !"\(String(describing: mixed))".contains("secret"))
+func busy(_ session: String) -> Bool { Wire.state(Wire.object(Data("{\"sessions\":[\(session)]}".utf8))).isBusy }
+check("connected only while an agent is busy", !busy(#"{"id":"a","status":"idle","promptMode":"direct"}"#) && busy(#"{"id":"a","status":"working","promptMode":"direct"}"#))
+check("a waiting prompt counts, a held one doesn't", busy(#"{"id":"a","status":"idle","promptMode":"direct","queue":[{"id":"q"}]}"#) && !busy(#"{"id":"a","status":"idle","promptMode":"direct","queue":[{"id":"q","held":"Stopped"}]}"#))
+check("a session this phone can't answer doesn't", !busy(#"{"id":"a","status":"working","promptMode":"blocked"}"#))
 let offered = Wire.setup(Wire.object(Data("""
 {"models":[{"id":"big","name":"Big 2","detail":"d","efforts":["low","high"],"auto":true,"older":false},{"id":"small","name":"Small 1","efforts":[]}],
 "efforts":[{"id":"low","name":"Low"},{"id":"high","name":"High"},{"id":"max","name":"Max"}],"modes":[{"id":"default","name":"Manual"},{"id":"auto","name":"Auto"}],
@@ -106,7 +130,17 @@ if CommandLine.arguments.count == 3, let port = Int(CommandLine.arguments[1]) {
         return got
     }
     if case .state(let s)? = await first.value { check("live state arrives", !s.macName.isEmpty) } else { check("live state arrives", false) }
-    if case .refused(let status, _) = await mac.prompt("no-such-session", ["id": UUID().uuidString, "text": "hi", "copy": false]) { check("prompt to a missing session is refused", status >= 400) } else { check("prompt to a missing session is refused", false) }
+    let hush = Task { () -> Event? in
+        var got: Event?
+        try? await mac.events(nil, quiet: true) { event in if got == nil { got = event; withUnsafeCurrentTask { $0?.cancel() } } }
+        return got
+    }
+    if case .state(let s)? = await hush.value { check("the quiet stream leaves paths out", s.sessions.allSatisfy { $0.path.isEmpty && !$0.closed }) } else { check("the quiet stream answers", false) }
+    if case .refused(let status, _) = await mac.sendNow("no-such-session", "none") { check("sending a prompt that isn't waiting is refused", status == 409) } else { check("sending a prompt that isn't waiting is refused", false) }
+    if case .refused(let status, _) = await mac.unqueue("no-such-session", "none") { check("removing one too", status == 409) } else { check("removing one too", false) }
+    if case .refused(let status, _) = await mac.background("no-such-session") { check("nothing to move to the background", status == 409) } else { check("nothing to move to the background", false) }
+    if case .ok = await mac.move("no-such-session", now: false) { check("moving a session that isn't open changes nothing", true) } else { check("moving a session that isn't open changes nothing", false) }
+    if case .refused(let status, _) = await mac.prompt("no-such-session", ["id": UUID().uuidString, "text": "hi"]) { check("prompt to a missing session is refused", status >= 400) } else { check("prompt to a missing session is refused", false) }
     if case .refused(let status, _) = await mac.setup(folder: "/etc") { check("settings for an unknown folder are refused", status == 403) } else { check("settings for an unknown folder are refused", false) }
     if case .refused(let status, _) = await mac.change("no-such-session", Picks(mode: "plan")) { check("changing a missing session is refused", status == 404) } else { check("changing a missing session is refused", false) }
     if case .offline = await MacApi(host: "127.0.0.1", port: 1, token: nil).messages("x") { check("offline is noticed", true) } else { check("offline is noticed", false) }

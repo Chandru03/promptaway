@@ -6,8 +6,8 @@ enum Demo {
     /// Draws every screen to PNG files, then quits.
     @MainActor static func draw(to folder: String, in scene: UIWindowScene) async {
         let phone = CGSize(width: 430, height: 932), wide = CGSize(width: 1024, height: 768)
-        let shots: [(String, CGSize, UIUserInterfaceStyle)] = ["pair", "link", "home", "chat", "ask", "question", "copy", "closed", "offline", "mode", "model", "agents", "skills", "match", "usage"].map { ($0, phone, .light) }
-            + ["home", "chat", "ask", "model", "agents", "skills", "usage"].map { ($0, phone, .dark) } + ["home", "ask", "hidden"].map { ($0, wide, .light) }
+        let shots: [(String, CGSize, UIUserInterfaceStyle)] = ["pair", "link", "home", "chat", "ask", "question", "move", "busy", "queue", "closed", "offline", "mode", "model", "agents", "skills", "match", "usage"].map { ($0, phone, .light) }
+            + ["home", "chat", "ask", "move", "queue", "model", "agents", "skills", "usage"].map { ($0, phone, .dark) } + ["home", "ask", "hidden"].map { ($0, wide, .light) }
         // All at once, with time for the offline banner, which waits two seconds.
         let windows = shots.map { screen, size, style in
             let window = UIWindow(windowScene: scene)
@@ -68,18 +68,23 @@ enum Demo {
         let now = Date().timeIntervalSince1970
         func session(_ id: String, _ title: String, _ project: String, _ status: Status, _ mode: PromptMode, _ age: Double, phone: Bool = false, closed: Bool = false) -> Session {
             Session(id: id, title: title, project: project, path: "/Users/sam/Code/\(project)", status: status, mode: mode, fromPhone: phone, updatedAt: now - age, error: nil, closed: closed,
-                    note: mode == .copy ? "This session isn't connected to your phone yet, so you can only follow it here. To connect it, reload its VS Code window once: press Cmd+Shift+P and choose Reload Window." : nil)
+                    note: mode == .copy ? "VS Code started this session without Promptaway, so it has to move before you can prompt it. It stays the same conversation, but commands it left running in the background stop. To use it in VS Code again later, send a message in the same tab." : nil,
+                    move: mode == .copy ? (status == .idle ? .ready : .busy) : nil)
         }
         let ask = Approval(id: "a", sessionId: "1", sessionTitle: "Fix the rain forecast", project: "weather-app", tool: "Bash", detail: "npm test -- --watch=false forecast", questions: nil)
         let question = Approval(id: "q", sessionId: "1", sessionTitle: "Fix the rain forecast", project: "weather-app", tool: "AskUserQuestion", detail: "", questions: [
             Question(text: "Which units should the forecast use?", choices: [Choice(label: "Metric", description: "Celsius and millimetres"), Choice(label: "Imperial", description: "Fahrenheit and inches")], many: false)])
-        let sessions = [
-            session("1", "Fix the rain forecast", "weather-app", screen == "chat" ? .working : .needsYou, .direct, 40),
+        var sessions = [
+            session("1", "Fix the rain forecast", "weather-app", screen == "chat" || screen == "queue" ? .working : .needsYou, .direct, 40),
             session("2", "Add offline maps", "trail-guide", .working, .direct, 190),
             session("3", "Tidy up the settings page", "weather-app", .idle, .direct, 1500, phone: true),
-            session("4", "Write the release notes for spring", "trail-guide", .idle, .copy, 9000),
+            session("4", "Write the release notes for spring", "trail-guide", screen == "busy" ? .working : .idle, .copy, 9000),
             session("5", "Speed up the photo import", "album", .idle, .direct, 100_000, closed: true),
         ]
+        if screen == "queue" {
+            sessions[0].canBackground = true
+            sessions[0].queue = [Queued(id: "q1", text: "Then update the changelog", held: nil), Queued(id: "q2", text: "Also check the snow forecast", held: "Not sent, because you stopped Claude.")]
+        }
         let items = [
             Item(id: "1", kind: "user", text: "The forecast shows rain a day late. Can you find out why?"),
             Item(id: "2", kind: "tool", text: "src/forecast.ts", tool: "Read", toolId: "t1"), Item(id: "3", kind: "result", text: "120 lines", toolId: "t1"),
@@ -106,7 +111,7 @@ enum Demo {
         var state = MacState(macName: "Sam’s MacBook", readiness: Readiness(awake: true, power: true, restart: false, reachable: true), sessions: sessions)
         if screen == "ask" { state.approvals = [ask] }
         if screen == "question" { state.approvals = [question] }
-        let open = ["chat": "1", "ask": "1", "question": "1", "copy": "4", "closed": "5", "hidden": "2", "skills": "3", "match": "3"][screen]
+        let open = ["chat": "1", "ask": "1", "question": "1", "move": "4", "busy": "4", "queue": "1", "closed": "5", "hidden": "2", "skills": "3", "match": "3"][screen]
         let model = AppModel(demo: state, open: open, items: open == nil ? [] : items, online: screen != "offline", setup: setup, agents: screen == "chat" ? agents : [])
         if screen == "skills" { model.typed["3"] = "/" }
         if screen == "match" { model.typed["3"] = "/re" }

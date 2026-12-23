@@ -15,7 +15,7 @@ import org.json.JSONObject
 data class Pairing(val host: String, val port: Int, val token: String)
 
 /** A prompt waits here until the Mac confirms it. Its id stops a retry from running twice. */
-data class Unsent(val id: String, val session: String?, val folder: String?, val text: String, val failed: String? = null, val copy: Boolean = false)
+data class Unsent(val id: String, val session: String?, val folder: String?, val text: String, val failed: String? = null)
 
 class Storage(context: Context) {
     private val prefs = context.getSharedPreferences("promptaway", Context.MODE_PRIVATE)
@@ -34,16 +34,20 @@ class Storage(context: Context) {
         get() = prefs.getBoolean("listHidden", false)
         set(value) = prefs.edit().putBoolean("listHidden", value).apply()
 
+    var askedToNotify: Boolean
+        get() = prefs.getBoolean("askedToNotify", false)
+        set(value) = prefs.edit().putBoolean("askedToNotify", value).apply()
+
     var unsent: List<Unsent>
         get() = runCatching {
             val array = JSONArray(prefs.getString("unsent", "[]"))
             List(array.length()) { array.getJSONObject(it) }.map { o ->
                 fun text(key: String) = if (o.isNull(key)) null else o.getString(key)
-                Unsent(o.getString("id"), text("session"), text("folder"), o.getString("text"), text("failed"), o.optBoolean("copy"))
+                Unsent(o.getString("id"), text("session"), text("folder"), o.getString("text"), text("failed"))
             }
         }.getOrDefault(emptyList())
         set(value) {
-            val array = JSONArray(value.map { JSONObject().put("id", it.id).put("session", it.session).put("folder", it.folder).put("text", it.text).put("failed", it.failed).put("copy", it.copy) })
+            val array = JSONArray(value.map { JSONObject().put("id", it.id).put("session", it.session).put("folder", it.folder).put("text", it.text).put("failed", it.failed) })
             prefs.edit().putString("unsent", array.toString()).apply()
         }
 

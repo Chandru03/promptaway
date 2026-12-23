@@ -37,5 +37,9 @@ Chandru saw this at random. Causes found by reading the code and the running pro
 Also fixed on the way: a prompt just as a quiet process closed could start a second one beside it, and a failed send was reported as sent.
 A mistake of mine in the new test (it stopped an old server object and waited for the new one) looked like a hang in the app.
 
+## Voice notes, and a Mac nobody can reach
+- Chandru sent two Tamil voice notes: notify when Claude asks something, also when locked, and let prompts wait while Claude works, with force, Stop and background. Local speech models handled the Tamil badly, so Chandru pasted a transcript.
+- This chat itself was started before Connect, so the phone couldn't prompt it. My answer was "reload the window", and Chandru rightly said that's no use when the Mac is at the office. So a session can now be moved from the phone.
+
 ## Next
 See STATUS.md.

@@ -64,6 +64,8 @@ final class SharedSession: Conversation {
         write(["type": "control_request", "request_id": "promptaway-\(UUID().uuidString)", "request": ["subtype": "interrupt"]])
     }
 
+    func background() { write(["type": "control_request", "request_id": "promptaway-\(UUID().uuidString)", "request": ["subtype": "background_tasks"]]) }
+
     /// Claude's own list says it's idle. Believe it if the live connection has been quiet too.
     func confirmIdle() { if stream.lastActive.timeIntervalSinceNow < -10 { stream.setWorking(false) } }
 

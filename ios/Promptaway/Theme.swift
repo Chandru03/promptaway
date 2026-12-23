@@ -111,7 +111,7 @@ struct RoundButton: View {
 
 /// The Android app's icons, drawn on the same 24 by 24 grid.
 struct Icon: View {
-    enum Name { case agents, back, down, more, panel, plus, send, stop }
+    enum Name { case agents, back, below, down, more, panel, plus, send, stop }
     let name: Name
     init(_ name: Name) { self.name = name }
 
@@ -132,6 +132,7 @@ struct Icon: View {
                 path.addEllipse(in: CGRect(x: rect.minX + (x - r) * unit, y: rect.minY + (y - r) * unit, width: 2 * r * unit, height: 2 * r * unit))
             }
             line((10.4, 9), (7, 15.1)); line((13.6, 9), (17, 15.1))
+        case .below: line((12, 4), (12, 13)); line((8, 9.5), (12, 13.5), (16, 9.5)); line((5, 19), (19, 19))
         case .down: line((6, 9), (12, 15), (18, 9))
         case .back: line((15, 5), (8, 12), (15, 19))
         case .more: for y in [5.5, 12, 18.5] { line((12, y), (12, y + 0.01)) }

@@ -10,7 +10,6 @@ struct Unsent: Codable, Identifiable, Equatable {
     var folder: String?
     var text: String
     var failed: String?
-    var copy = false
     var picks: Picks?
 }
 

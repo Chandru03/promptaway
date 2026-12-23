@@ -24,7 +24,8 @@ struct Chat: View {
                         .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
                 }
             }.layoutPriority(1).animation(Theme.bouncy, value: approval?.id)
-            Composer(id: id, session: session)
+            // A question has its own field. Two at once is confusing, and the keyboard leaves little room.
+            if approval?.questions == nil { Composer(id: id, session: session) }
         }.frame(maxWidth: 760).frame(maxWidth: .infinity)
     }
 }
@@ -36,13 +37,16 @@ private struct Log: View {
     @State private var atEnd = true
 
     var body: some View {
-        let talk = model.talk, waiting = model.unsent.filter { $0.session == id || ($0.session == nil && id == AppModel.new) }
+        let talk = model.talk, queue = session?.queue ?? []
+        // For a moment a prompt can be both on its way and waiting on the Mac. Show it once.
+        let waiting = model.unsent.filter { entry in (entry.session == id || (entry.session == nil && id == AppModel.new)) && !queue.contains { $0.id == entry.id } }
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
-                if talk.rows.isEmpty, waiting.isEmpty {
+                if talk.rows.isEmpty, waiting.isEmpty, queue.isEmpty {
                     Text(model.loading ? "Loading messages" : "Messages will appear here.").face(.body).foregroundStyle(Theme.soft).frame(maxWidth: .infinity)
                 }
                 ForEach(talk.rows) { Row(line: $0).equatable() }
+                ForEach(queue) { QueuedBubble(id: id, prompt: $0) }
                 ForEach(waiting) { UnsentBubble(entry: $0) }
                 if let error = session?.error {
                     Text(error).face(.body).foregroundStyle(Theme.bad).padding(.horizontal, 14).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
@@ -60,7 +64,7 @@ private struct Log: View {
         // Follow the end, unless the person has scrolled up to read. Their own prompt always shows.
         .onChange(of: talk.rows.last) { if atEnd { position.scrollTo(edge: .bottom) } }
         .onChange(of: session?.status) { if atEnd { position.scrollTo(edge: .bottom) } }
-        .onChange(of: waiting.count) { old, new in if new > old || atEnd { position.scrollTo(edge: .bottom) } }
+        .onChange(of: waiting.count + queue.count) { old, new in if new > old || atEnd { position.scrollTo(edge: .bottom) } }
     }
 }
 
@@ -100,6 +104,22 @@ private struct UnsentBubble: View {
                     Pill(text: "Remove", tone: .plain) { model.discard(entry.id) }
                 }.padding(.top, 8)
             }
+        }
+    }
+}
+
+/// Waits on the Mac, so it goes out even if this phone is off.
+private struct QueuedBubble: View {
+    @Environment(AppModel.self) private var model
+    let id: String, prompt: Queued
+    var body: some View {
+        Bubble(faded: true) {
+            Text(prompt.text).face(.body)
+            Text(prompt.held ?? "Waiting for Claude to finish").face(.small).opacity(0.8)
+            HStack(spacing: 8) {
+                Pill(text: "Send now", tone: .plain) { model.sendNow(id, prompt.id) }
+                Pill(text: "Remove", tone: .plain) { model.unqueue(id, prompt.id) }
+            }.padding(.top, 8)
         }
     }
 }
@@ -200,6 +220,7 @@ struct AskCard: View {
     @State private var busy = false
     @State private var answers: [Int: String] = [:]
     @State private var height: CGFloat = 0
+    @FocusState private var field: Int?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -210,7 +231,10 @@ struct AskCard: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     if let questions = approval.questions {
-                        ForEach(questions.indices, id: \.self) { index in QuestionFields(question: questions[index]) { answers[index] = $0 } }
+                        ForEach(questions.indices, id: \.self) { index in
+                            let last = index == questions.count - 1
+                            QuestionFields(question: questions[index], index: index, last: last, field: $field, onReturn: { if last { sendAnswers() } else { field = index + 1 } }) { answers[index] = $0 }
+                        }
                     } else {
                         Text(approval.detail).face(.mono).foregroundStyle(Theme.ink).textSelection(.enabled).padding(.horizontal, 14).padding(.vertical, 12)
                             .frame(maxWidth: .infinity, alignment: .leading).background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -220,11 +244,8 @@ struct AskCard: View {
             .frame(maxHeight: min(height, 300)).scrollBounceBehavior(.basedOnSize).scrollDismissesKeyboard(.interactively)
             HStack(spacing: 10) {
                 Pill(text: approval.questions == nil ? "Deny" : "Skip", tone: .plain, wide: true) { reply(false) }.disabled(busy)
-                if let questions = approval.questions {
-                    Pill(text: "Send answer", tone: .lamp, wide: true) {
-                        reply(true, Dictionary(questions.indices.map { (questions[$0].text, answers[$0] ?? "") }) { $1 })
-                    }.disabled(busy || !questions.indices.allSatisfy { answers[$0]?.isEmpty == false })
-                } else { Pill(text: "Allow once", tone: .lamp, wide: true) { reply(true) }.disabled(busy) }
+                if approval.questions != nil { Pill(text: "Send answer", tone: .lamp, wide: true, action: sendAnswers).disabled(!ready) }
+                else { Pill(text: "Allow once", tone: .lamp, wide: true) { reply(true) }.disabled(busy) }
             }
         }
         .foregroundStyle(Theme.onLamp).padding(18).background(Theme.lampTint, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
@@ -239,6 +260,11 @@ struct AskCard: View {
         }
     }
 
+    private var ready: Bool { !busy && approval.questions?.indices.allSatisfy { answers[$0]?.isEmpty == false } == true }
+    private func sendAnswers() {
+        guard ready, let questions = approval.questions else { return }
+        reply(true, Dictionary(questions.indices.map { (questions[$0].text, answers[$0] ?? "") }) { $1 })
+    }
     private func reply(_ allow: Bool, _ given: [String: String]? = nil) {
         busy = true
         UINotificationFeedbackGenerator().notificationOccurred(allow ? .success : .warning)
@@ -247,7 +273,8 @@ struct AskCard: View {
 }
 
 private struct QuestionFields: View {
-    let question: Question, onAnswer: (String) -> Void
+    let question: Question, index: Int, last: Bool
+    let field: FocusState<Int?>.Binding, onReturn: () -> Void, onAnswer: (String) -> Void
     @State private var picked: Set<String> = []
     @State private var own = ""
 
@@ -272,8 +299,11 @@ private struct QuestionFields: View {
         }
         TextField("", text: $own, prompt: Text("Something else").foregroundStyle(Theme.soft), axis: .vertical).face(.body).foregroundStyle(Theme.ink)
             .padding(.horizontal, 14).padding(.vertical, 12).background(Theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .accessibilityLabel("Your own answer")
-            .onChange(of: own) { if !own.allSatisfy(\.isWhitespace) { picked = [] }; report() }
+            .accessibilityLabel("Your own answer").lineLimit(1...5).focused(field, equals: index).submitLabel(last ? .send : .next)
+            .onChange(of: own) { before, now in
+                // In a field that grows, the return key types a new line instead of sending.
+                if now.count == before.count + 1, now.filter(\.isNewline).count > before.filter(\.isNewline).count { own = before; return onReturn() }
+                if !own.allSatisfy(\.isWhitespace) { picked = [] }; report() }
     }
 
     private func report() {
@@ -289,11 +319,15 @@ private struct Composer: View {
     @State private var usage = false
 
     var body: some View {
-        if session?.mode == .copy, !model.copying.contains(id) { ReadOnly(note: session?.note) { model.copying.insert(id) } } else { box }
+        // No text field where nothing can be sent.
+        if let session, session.mode != .direct { MoveHere(session: session).id(session.move) } else { box }
     }
 
     private var box: some View {
-        let text = model.typed[id] ?? "", skills = session?.mode == .direct ? model.setup?.matches(text) ?? [] : [], ready = session != nil && session?.mode != .blocked && !text.allSatisfy(\.isWhitespace)
+        let text = model.typed[id] ?? "", skills = session == nil ? [] : model.setup?.matches(text) ?? [], blank = text.allSatisfy(\.isWhitespace)
+        let working = session?.status == .working || session?.status == .needsYou
+        // Sending again with nothing typed pushes the first waiting prompt through, as in Claude Code.
+        let push = blank ? session?.queue.first : nil
         return VStack(alignment: .leading, spacing: 8) {
             if !skills.isEmpty { Skills(found: skills) { name in
                 let isUsage = Setup.isUsage(name)
@@ -301,25 +335,32 @@ private struct Composer: View {
                 if isUsage { showUsage() } else { writing = true }
             }.transition(.opacity) }
             else if let hint { Text(hint).face(.small).foregroundStyle(Theme.soft).padding(.horizontal, 12) }
+            if session?.canBackground == true {
+                Button { model.background(id) } label: {
+                    HStack(spacing: 8) { Icon(.below).frame(width: 20, height: 20); Text("Run in background").face(.label) }
+                        .padding(.leading, 14).padding(.trailing, 18).frame(minHeight: 48)
+                }.buttonStyle(Pressable(tone: .quiet)).transition(.opacity)
+            }
             VStack(spacing: 0) {
-                TextField("", text: Binding { model.typed[id] ?? "" } set: { model.typed[id] = $0 }, prompt: Text(session?.mode == .direct && model.setup?.commands.isEmpty == false ? "Ask Claude, or type / for skills" : "Ask Claude").foregroundStyle(Theme.soft), axis: .vertical)
+                TextField("", text: Binding { model.typed[id] ?? "" } set: { model.typed[id] = $0 }, prompt: Text(working ? "Queue a prompt" : session != nil && model.setup?.commands.isEmpty == false ? "Ask Claude, or type / for skills" : "Ask Claude").foregroundStyle(Theme.soft), axis: .vertical)
                     .lineLimit(1...7).face(.body).padding(.init(top: 12, leading: 16, bottom: 8, trailing: 16)).frame(minHeight: 44).accessibilityLabel("Prompt").focused($writing)
                 HStack(spacing: 6) {
-                    SetupChips(setup: session?.mode == .direct ? model.setup : nil, agents: model.agents, onAgent: { model.ask(agent: $0); writing = true }) { await model.change($0) }
-                    if session?.mode == .direct, session?.status == .working || session?.status == .needsYou {
+                    SetupChips(setup: session == nil ? nil : model.setup, agents: model.agents, onAgent: { model.ask(agent: $0); writing = true }) { await model.change($0) }
+                    if working {
                         RoundButton(icon: Icon(.stop), label: "Stop Claude") { model.stop(id) }.transition(.opacity)
                     }
-                    RoundButton(icon: Icon(.send), label: "Send prompt", tone: .main) {
+                    RoundButton(icon: Icon(.send), label: push != nil ? "Send waiting prompt now" : working ? "Queue prompt" : "Send prompt", tone: .main) {
+                        if let push { return model.sendNow(id, push.id) }
                         model.typed[id] = nil
-                        if session?.mode == .direct, Setup.isUsage(text) { return showUsage() }
-                        model.send(session: id, text, copy: session?.mode == .copy)
-                    }.disabled(!ready).keyboardShortcut(.return, modifiers: .command)
+                        if Setup.isUsage(text) { return showUsage() }
+                        model.send(session: id, text)
+                    }.disabled(session == nil || (blank && push == nil)).keyboardShortcut(.return, modifiers: .command)
                 }
             }
             .padding(4).background(Theme.low, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
             .animation(Theme.bouncy, value: session?.status)
             .animation(.easeOut(duration: 0.2), value: model.setup == nil)
-        }.padding(.init(top: 4, leading: 12, bottom: 10, trailing: 12))
+        }.animation(.easeOut(duration: 0.2), value: session?.canBackground).padding(.init(top: 4, leading: 12, bottom: 10, trailing: 12))
         .sheet(isPresented: $usage) { UsageSheet(session: id) }
     }
 
@@ -328,24 +369,31 @@ private struct Composer: View {
     private var hint: String? {
         guard let session else { return id == AppModel.new ? "Starting on your Mac" : model.mac == nil ? nil : "This session was closed on your Mac." }
         if session.closed { return "This session is closed on your Mac. Your prompt opens it again, in the same conversation." }
-        if session.status == .waitingAtMac { return "Claude is waiting for an answer in the window where this session is open. Only your Mac can answer it." }
-        switch session.mode {
-        case .blocked: return session.note ?? "Claude is working in this session on your Mac. You can follow along here."
-        case .copy: return "Your next prompt starts a copy. The session on your Mac stays as it is."
-        case .direct: return nil
-        }
+        if session.move == .pending { return "This session moves to your phone when Claude finishes this turn. Prompts wait until then. Stop moves it now." }
+        return nil
     }
 }
 
-/// For a session that isn't connected. Its messages still arrive live, but a prompt could only go to a copy.
-private struct ReadOnly: View {
-    let note: String?, onCopy: () -> Void
+/// For a session that's open on the Mac outside Promptaway. Its messages arrive live, but to prompt it, it has to move here.
+private struct MoveHere: View {
+    @Environment(AppModel.self) private var model
+    let session: Session
+    @State private var busy = false
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(note ?? "This session isn’t connected to your phone, so you can only follow it here.").face(.medium).foregroundStyle(Theme.soft)
-            Pill(text: "Continue in a copy", action: onCopy)
+            Text(session.note ?? "This session can’t be prompted from your phone right now.").face(.medium).foregroundStyle(Theme.soft)
+            switch session.move {
+            case .ready: Pill(text: "Continue on this phone", tone: .main, wide: true) { move(true) }.disabled(busy)
+            case .busy:
+                if session.status == .waitingAtMac { Text("Claude is waiting for an answer on your Mac. Moving now drops that request.").face(.medium).foregroundStyle(Theme.soft) }
+                else { Pill(text: "Continue here when Claude finishes", tone: .main, wide: true) { move(false) }.disabled(busy) }
+                Pill(text: "Stop Claude and continue now", wide: true) { move(true) }.disabled(busy)
+            default: EmptyView()
+            }
         }
-        .padding(.init(top: 14, leading: 18, bottom: 14, trailing: 14)).frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 18).padding(.vertical, 16).frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.low, in: RoundedRectangle(cornerRadius: 24, style: .continuous)).padding(.init(top: 4, leading: 12, bottom: 10, trailing: 12))
     }
+
+    private func move(_ now: Bool) { busy = true; Task { if await !model.move(session.id, now: now) { busy = false } } }
 }
