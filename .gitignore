@@ -1,0 +1,24 @@
+.DS_Store
+
+# Xcode / Swift
+.build/
+.swiftpm/
+DerivedData/
+build/
+xcuserdata/
+*.xcuserstate
+*.xcresult
+*.ipa
+*.dSYM
+*.dSYM.zip
+
+# Secrets and signing
+.env
+.env.*
+*.p8
+*.p12
+*.cer
+*.mobileprovision
+
+# Claude Code local settings
+.claude/settings.local.json
