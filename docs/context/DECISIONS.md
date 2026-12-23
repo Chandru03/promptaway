@@ -5,7 +5,8 @@ Newest first. Edit an entry if it changes, and say why.
 | Decision | Why |
 |---|---|
 | Google Sans everywhere, with a fixed-width font for code | Chandru asked for it. It's under the Open Font License. `scripts/make-font.py` trims it from 5 MB to 318 KB (Latin, Greek, Cyrillic, Vietnamese), and other scripts use the system font. The trimmed file is named "Promptaway Sans" inside, because Google Sans is a trademark and this is a modified version. |
-| Android may stay connected in the background, but only while Claude is working or waiting for an answer (agreed, not built) | Chandru wants a notification when Claude asks something, and low battery use. Work started at the Mac while the app is closed won't notify. |
+| Android stays connected in the background only while Claude is working or waiting for an answer | Chandru wants a notification when Claude asks something, and low battery use. A foreground service (`Watch.kt`) starts when the app is left and ends 20 s after the last agent is done. Work started at the Mac while the app is closed won't notify. |
+| Notifications never contain the question or command, and have no Allow button | Android shows contents on a locked screen unless the owner turned that off, and an app can't force it. Approvals must show the full request, which a notification can't. |
 | A shared session stays promptable while its connection is being repaired, and prompts wait up to 10 seconds | Chandru saw sessions turn read-only at random and called it a reliability bug. Only a session that can't be joined for 10 seconds says so. |
 | The Mac writes the reason a session can't be prompted (`note`) | The phones guessed "started before VS Code was connected", which was often wrong. One wording for every app. |
 | The phone lists sessions closed in the last two weeks and continues them, same id | VS Code may be closed while the Mac is at the office. The Mac asks `claude agents` again just before opening one, and lets go of it when someone opens it in an editor, so two processes don't share a conversation. Sessions run by scripts (`sdk` entry points) are left out. |
@@ -18,7 +19,6 @@ Newest first. Edit an entry if it changes, and say why.
 | VS Code points at a script in Application Support, not into the app | Deleting or moving Promptaway must never break Claude Code. The script then runs `claude` directly. |
 | The bridge accepts only the Promptaway app beside it | Otherwise a command Claude runs could join and approve its own requests. |
 | Android: Compose, Material 3, `HttpURLConnection`, no networking library | Small and quick to start. |
-| Android connects only while it's on screen | No service, polling or wake lock, so it costs no battery in the background. The price is no notifications yet. |
 | Android scans the code itself with CameraX and ZXing | The camera app opened the browser instead of the app. This is the exception to "no third-party dependencies", and adds about 1 MB. |
 | Tailscale for access from home | Encrypted, no public address and no server for us to run. Every user must install it, so a public release may need an end-to-end encrypted relay. |
 | Local network access is off by default and clearly labelled | It's plain HTTP, and anyone who can prompt Claude can run commands on the Mac. |

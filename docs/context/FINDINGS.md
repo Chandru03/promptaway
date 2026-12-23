@@ -27,6 +27,7 @@ Facts that took effort to learn. Checked on 2026-12-23 with Claude Code 2.1.312 
 - After Promptaway restarts, its old `claude` lives on for a moment under process 1. Remember our process ids, or it looks like someone else's session.
 - When VS Code's Claude is closed with SIGTERM, the tab stays and its next message starts Claude again with `--resume`, using the wrapper setting as it is now. So a session from before Connect becomes connected without a reload.
 - An exited process whose parent hasn't collected it still answers `kill(pid, 0)`. `proc_pidinfo` fails for it.
+- A process can exit between two looks at it. Check that it's alive right before deciding it's someone else's, or its session flashes as read-only.
 - Each bridge uses about 3.4 to 4.1 MB.
 
 ## Android
@@ -34,6 +35,9 @@ Facts that took effort to learn. Checked on 2026-12-23 with Claude Code 2.1.312 
 - Compose lists hold their place when a row is added, so a new message lands out of view in a reversed list. Call `requestScrollToItem(0)`.
 - Accessibility tools can't see the text field's placeholder. Look for the "Prompt" label.
 - The Z Fold 8's cover is 475 x 751 dp and its inner screen 932 x 704 dp.
+- A `LazyColumn` with two equal keys closes the app. The same conversation can be open twice on the Mac, so ids aren't unique by nature. The Mac now lists each once.
+- A foreground service still gets network in Doze (tested on Android 16). Start it with `startService` from `onStop`, then `startForeground`. `startForegroundService` closes the app if it's stopped before it's up.
+- An emulator without a PIN has no lock screen, so waking it returns straight to the app.
 - Some Wi-Fi networks stop devices reaching each other. Tailscale still works there, for the app and for `adb connect`.
 
 ## Policy (Anthropic's legal and compliance page)

@@ -122,4 +122,31 @@ class LogicTest {
         val talk = Conversation().added(listOf(said("1", "Hello"))).loaded(listOf(said("1", "Hello"), said("2", "Again")))
         assertEquals(listOf("1", "2"), talk.rows.map { it.key })
     }
+
+    private fun asks(id: String, session: String, tool: String = "AskUserQuestion", question: Boolean = true) =
+        Approval(id, session, "Title of $session", "p", tool, "secret command", if (question) emptyList() else null)
+
+    @Test fun notificationsSayWhoWaitsAndNeverWhatTheyAsk() {
+        assertEquals(null, Alert.of(emptyList()))
+        assertEquals(Alert("Title of a", "This agent is waiting for your answer", "An agent is waiting for your answer", "a"), Alert.of(listOf(asks("1", "a"))))
+        assertEquals("This agent needs your permission to go on", Alert.of(listOf(asks("1", "a", "Bash", false)))!!.text)
+        val several = Alert.of(listOf(asks("1", "a"), asks("2", "b"), asks("3", "b")))!!
+        assertEquals("3 questions are waiting", several.title)
+        assertEquals("Title of a, Title of b", several.text)
+        assertEquals(null, several.session)
+        assertEquals("b", Alert.of(listOf(asks("2", "b"), asks("3", "b")))!!.session)
+        val mixed = Alert.of(listOf(asks("1", "a"), asks("2", "b", "Bash", false)))!!
+        assertEquals("2 requests are waiting", mixed.title)
+        assertEquals(false, mixed.toString().contains("secret"))
+    }
+
+    @Test fun staysConnectedOnlyWhileAnAgentIsBusy() {
+        fun busy(session: String) = Wire.state(JSONObject("""{"sessions":[$session]}""")).isBusy
+        assertEquals(false, busy("""{"id":"a","status":"idle","promptMode":"direct"}"""))
+        assertEquals(true, busy("""{"id":"a","status":"working","promptMode":"direct"}"""))
+        assertEquals(true, busy("""{"id":"a","status":"idle","promptMode":"direct","queue":[{"id":"q"}]}"""))
+        assertEquals(false, busy("""{"id":"a","status":"idle","promptMode":"direct","queue":[{"id":"q","held":"Stopped"}]}"""))
+        // Can't be answered from here, so there's nothing to wait for.
+        assertEquals(false, busy("""{"id":"a","status":"working","promptMode":"blocked"}"""))
+    }
 }

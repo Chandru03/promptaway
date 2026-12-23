@@ -30,6 +30,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
@@ -74,6 +76,8 @@ import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -105,7 +109,8 @@ fun Chat(model: AppModel, id: String, onBack: (() -> Unit)?, modifier: Modifier 
                 transitionSpec = { (slideInVertically(bouncy()) { it / 3 } + fadeIn()) togetherWith fadeOut() }) {
                 if (it != null) AskCard(model, it, Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) else Spacer(Modifier.fillMaxWidth())
             }
-            Composer(model, id, session)
+            // A question has its own field. Two at once is confusing, and the keyboard leaves little room.
+            if (approval?.questions == null) Composer(model, id, session)
         }
     }
 }
@@ -254,6 +259,8 @@ fun AskCard(model: AppModel, approval: Approval, modifier: Modifier = Modifier, 
         haptics.performHapticFeedback(if (allow) HapticFeedbackType.Confirm else HapticFeedbackType.Reject)
         model.answer(approval, allow, given) { busy = false }
     }
+    val ready = approval.questions?.indices?.all { !answers[it].isNullOrBlank() } == true
+    fun sendAnswers() { if (ready && !busy) reply(true, approval.questions!!.withIndex().associate { (i, q) -> q.text to answers.getValue(i) }) }
     Column(modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(p.lampTint).padding(18.dp), Arrangement.spacedBy(10.dp)) {
         androidx.compose.runtime.CompositionLocalProvider(LocalContentColor provides p.onLamp) {
             Text(when {
@@ -266,21 +273,20 @@ fun AskCard(model: AppModel, approval: Approval, modifier: Modifier = Modifier, 
             Column(Modifier.weight(1f, fill = false).heightIn(max = 300.dp).clipToBounds().verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
                 if (approval.questions == null) SelectionContainer {
                     Text(approval.detail, Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(p.surface).padding(14.dp, 12.dp), color = p.ink, style = Mono)
-                } else approval.questions.forEachIndexed { index, question -> QuestionFields(question) { answers[index] = it } }
+                } else approval.questions.forEachIndexed { index, question -> QuestionFields(question, last = index == approval.questions.lastIndex, ::sendAnswers) { answers[index] = it } }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 val questions = approval.questions
                 Pill(if (questions != null) "Skip" else "Deny", Modifier.weight(1f), Tone.Plain, !busy) { reply(false) }
-                if (questions != null) Pill("Send answer", Modifier.weight(1f), Tone.Lamp, !busy && questions.indices.all { !answers[it].isNullOrBlank() }) {
-                    reply(true, questions.withIndex().associate { (i, q) -> q.text to answers.getValue(i) })
-                } else Pill("Allow once", Modifier.weight(1f), Tone.Lamp, !busy) { reply(true) }
+                if (questions != null) Pill("Send answer", Modifier.weight(1f), Tone.Lamp, !busy && ready, ::sendAnswers)
+                else Pill("Allow once", Modifier.weight(1f), Tone.Lamp, !busy) { reply(true) }
             }
         }
     }
 }
 
 @Composable
-private fun QuestionFields(question: Question, onAnswer: (String) -> Unit) {
+private fun QuestionFields(question: Question, last: Boolean, onSend: () -> Unit, onAnswer: (String) -> Unit) {
     val picked = remember(question) { mutableStateMapOf<String, Boolean>() }
     var own by remember(question) { mutableStateOf("") }
     fun report() = onAnswer(own.trim().ifEmpty { question.choices.map { it.label }.filter { picked[it] == true }.joinToString(", ") })
@@ -300,10 +306,14 @@ private fun QuestionFields(question: Question, onAnswer: (String) -> Unit) {
             }
         }
     }
-    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(palette.surface).padding(14.dp, 15.dp)) {
-        if (own.isEmpty()) Text("Something else", color = palette.soft)
-        BasicTextField(own, { own = it; if (it.isNotBlank()) picked.clear(); report() }, Modifier.fillMaxWidth().semantics { contentDescription = "Your own answer" },
-            textStyle = MaterialTheme.typography.bodyLarge.copy(color = palette.ink), cursorBrush = SolidColor(palette.dusk))
+    // The box is part of the field, so the whole of it is scrolled into view when the keyboard opens, and all of it can be tapped.
+    BasicTextField(own, { own = it; if (it.isNotBlank()) picked.clear(); report() }, Modifier.fillMaxWidth().semantics { contentDescription = "Your own answer" },
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = palette.ink), cursorBrush = SolidColor(palette.dusk), maxLines = 5,
+            keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = if (last) ImeAction.Send else ImeAction.Next), keyboardActions = KeyboardActions(onSend = { onSend() })) { field ->
+        Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(palette.surface).padding(14.dp, 15.dp)) {
+            if (own.isEmpty()) Text("Something else", color = palette.soft)
+            field()
+        }
     }
 }
 

@@ -40,8 +40,9 @@ final class API {
             connection.respond(200, json: Hub.object(hub.snapshot()))
         case ("GET", "events", 1):
             var key: UUID?
-            connection.startStream { [weak hub] in if let key { hub?.removeListener(key) } }
-            key = hub.addListener(.init(device: device.id, session: request.query["session"], send: { [weak connection] in connection?.sendEvent($0) },
+            let quiet = request.query["quiet"] == "1"
+            connection.startStream(ping: quiet ? 120 : 15) { [weak hub] in if let key { hub?.removeListener(key) } }
+            key = hub.addListener(.init(device: device.id, session: quiet ? nil : request.query["session"], quiet: quiet, send: { [weak connection] in connection?.sendEvent($0) },
                                         close: { [weak connection] in connection?.close() }))
         case ("GET", "sessions", 3) where parts[2] == "messages":
             hub.messages(parts[1]) { result in self.reply(connection, result.map { ["items": Hub.object($0)] }) }

@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Build
+import android.provider.Settings
 import android.content.pm.PackageManager
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -15,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -83,6 +86,7 @@ private val groups = listOf(
     "Needs you" to setOf(Status.NeedsYou, Status.WaitingAtMac), "Working" to setOf(Status.Working), "Ready for a prompt" to setOf(Status.Idle), CLOSED to setOf(Status.Idle),
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun Home(model: AppModel, modifier: Modifier, twoPane: Boolean, onHide: (() -> Unit)? = null) {
     var starting by rememberSaveable { mutableStateOf(false) }
@@ -104,7 +108,8 @@ fun Home(model: AppModel, modifier: Modifier, twoPane: Boolean, onHide: (() -> U
                 Text("No Claude Code sessions are open. Start one on your Mac and it will appear here.", Modifier.padding(4.dp, 24.dp), color = palette.soft)
             }
         }
-        if (!mac?.sessions.isNullOrEmpty()) Pressable({ starting = true }, palette.lamp, palette.onLampFill, Modifier.align(Alignment.BottomEnd).padding(16.dp).height(60.dp), 20.dp) {
+        // Not over the list while someone types beside it.
+        if (!mac?.sessions.isNullOrEmpty() && !WindowInsets.isImeVisible) Pressable({ starting = true }, palette.lamp, palette.onLampFill, Modifier.align(Alignment.BottomEnd).padding(16.dp).height(60.dp), 20.dp) {
             Icon(painterResource(R.drawable.plus), null, Modifier.padding(start = 18.dp).size(22.dp))
             Text("New session", Modifier.padding(start = 10.dp, end = 22.dp), style = MaterialTheme.typography.labelLarge)
         }
@@ -116,6 +121,7 @@ fun Home(model: AppModel, modifier: Modifier, twoPane: Boolean, onHide: (() -> U
 private fun Header(model: AppModel, onHide: (() -> Unit)?) {
     val mac = model.mac
     val ready = mac?.readiness ?: Readiness()
+    val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
     var leaving by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(4.dp, 8.dp, 0.dp, 4.dp), Arrangement.spacedBy(if (onHide == null) 16.dp else 12.dp), Alignment.CenterVertically) {
@@ -134,7 +140,14 @@ private fun Header(model: AppModel, onHide: (() -> Unit)?) {
         if (onHide != null) IconButton(onHide, Modifier.offset(x = 12.dp)) { Icon(painterResource(R.drawable.panel), "Hide sessions") }
         Box {
             IconButton({ menu = true }) { Icon(painterResource(R.drawable.more), "More") }
-            DropdownMenu(menu, { menu = false }) { DropdownMenuItem({ Text("Unpair this phone") }, { menu = false; leaving = true }) }
+            DropdownMenu(menu, { menu = false }) {
+                if (!Watch.allowed(context)) DropdownMenuItem({ Text("Turn on notifications") }, {
+                    menu = false
+                    // Android shows its own question only once or twice. After that, only its settings can change it.
+                    context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                })
+                DropdownMenuItem({ Text("Unpair this phone") }, { menu = false; leaving = true })
+            }
         }
     }
     if (leaving) AlertDialog({ leaving = false }, { TextButton({ leaving = false; model.forget() }) { Text("Unpair") } },

@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Build
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +46,11 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         private set
     fun hideList(hide: Boolean) { listHidden = hide; storage.listHidden = hide }
 
+    /** Raised once, when this phone first reaches its Mac, and again from the menu. */
+    var askToNotify by mutableStateOf(false)
+    var askedToNotify by mutableStateOf(storage.askedToNotify); private set
+    fun didAskToNotify() { askToNotify = false; askedToNotify = true; storage.askedToNotify = true }
+
     private var api = pairing?.let { MacApi(it.host, it.port, it.token) }
     private val sending = Mutex()
 
@@ -57,7 +63,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     // Connection
 
-    /** Runs only while the app is on screen. Leaving the app closes the connection, so it costs nothing in the background. */
+    /** Runs only while the app is on screen. */
     suspend fun stayConnected() {
         val nudge = Channel<Unit>(Channel.CONFLATED)
         val networks = getApplication<Application>().getSystemService(ConnectivityManager::class.java)
@@ -96,9 +102,19 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private var lastAct = -60_000L
+    /** Leaves a small connection behind if an agent is busy, or is about to be because of something just done here. */
+    fun leave() {
+        val mac = mac ?: return
+        if (pairing != null && (mac.isBusy || SystemClock.elapsedRealtime() - lastAct < 15_000)) Watch.start(getApplication(), mac.approvals.map { it.id })
+    }
+
     private suspend fun receive(event: Event) {
         when (event) {
-            is Event.State -> mac = event.state
+            is Event.State -> {
+                mac = event.state
+                if (!askedToNotify && !Watch.allowed(getApplication())) askToNotify = true
+            }
             is Event.Items -> if (event.session == openId) update(event.session) { it.added(event.items) }
             is Event.Draft -> if (event.session == openId) update(event.session) { it.drafted(event.reset, event.text) }
             Event.Ping -> Unit
@@ -148,6 +164,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     private fun save(list: List<Unsent>) { unsent = list; storage.unsent = list }
 
     private fun flush() {
+        if (unsent.any { it.failed == null }) lastAct = SystemClock.elapsedRealtime()
         viewModelScope.launch {
             if (!sending.tryLock()) return@launch
             try {
@@ -186,6 +203,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun act(done: () -> Unit = {}, call: suspend (MacApi) -> Reply) {
+        lastAct = SystemClock.elapsedRealtime()
         viewModelScope.launch {
             when (val reply = api?.let { call(it) }) {
                 is Reply.Refused -> { messages.trySend(reply.message); done() }
@@ -217,6 +235,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         api = null; mac = null; online = false; unsent = emptyList(); typed.clear()
         open(null)
         pairing = null
+        askToNotify = false; askedToNotify = false
         message?.let { messages.trySend(it) }
     }
 }

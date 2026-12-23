@@ -74,6 +74,8 @@ fun posture(fold: FoldingFeature?): Posture = when {
 fun Root(model: AppModel, fold: FoldingFeature?) {
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(model) { for (text in model.messages) snackbar.showSnackbar(text) }
+    val notify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(model.askToNotify) { if (model.askToNotify) { model.didAskToNotify(); notify.launch(Manifest.permission.POST_NOTIFICATIONS) } }
     Box(Modifier.fillMaxSize().background(palette.surface)) {
         if (model.pairing == null || model.link != null) PairScreen(model) else Panes(model, posture(fold))
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(bottom = 72.dp))

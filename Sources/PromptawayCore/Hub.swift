@@ -58,8 +58,10 @@ public final class Hub: @unchecked Sendable {
     private var listing = false, listAgain = false, lastListed = Date.distantPast, listScheduled = false
     private var publishScheduled = false, draftScheduled = false
     private var lastSent: MacState?
+    private var someoneLooks: Bool { listeners.values.contains { !$0.quiet } }
 
-    struct Listener { var device: String; var session: String?; var send: (Data) -> Void; var close: () -> Void }
+    /// A quiet one is a phone in a pocket: it hears only when an agent starts, stops or needs someone, and causes no extra work here.
+    struct Listener { var device: String; var session: String?; var quiet = false; var send: (Data) -> Void; var close: () -> Void }
 
     public init(webFolder: URL, store: Store = Store()) {
         self.webFolder = webFolder
@@ -247,7 +249,7 @@ public final class Hub: @unchecked Sendable {
     func refreshList() {
         if listing { listAgain = true; return }
         // Look often while a phone is connected, rarely when nobody is watching.
-        let gap = listeners.isEmpty ? 12.0 : 2.0
+        let gap = someoneLooks ? 2.0 : 12.0
         let wait = gap - Date().timeIntervalSince(lastListed)
         if wait > 0 {
             guard !listScheduled else { return }
@@ -274,9 +276,10 @@ public final class Hub: @unchecked Sendable {
         let openBefore = Set(listed.map(\.id))
         // The answer can be a moment old, and a joined session is open for as long as its process lives.
         let known = Set(rows.map(\.pid))
+        // Ours first: one that exits between these two lines must not look like someone else's.
+        let ours = own.filter { Processes.isOurs($0.key) }
         listed = rows.filter { $0.pid == 0 || Processes.isAlive($0.pid) }
             + listed.filter { shared[$0.pid] != nil && !known.contains($0.pid) && Processes.isAlive($0.pid) }
-        let ours = own.filter { Processes.isOurs($0.key) }
         if ours != own { own = ours; saveOwn() }
         hasListed = true
         if !openBefore.isSubset(of: listed.map(\.id)) { lastScan = .distantPast }      // one was closed, so look for it
@@ -309,7 +312,7 @@ public final class Hub: @unchecked Sendable {
 
     /// Looks for closed sessions, but only while a phone is there to see them.
     private func scanSaved() {
-        guard !listeners.isEmpty, lastScan.timeIntervalSinceNow < -20 else { return }
+        guard someoneLooks, lastScan.timeIntervalSinceNow < -20 else { return }
         lastScan = Date()
         Transcript.recent { found in self.queue.async { self.saved = found; self.publish() } }
     }
@@ -320,11 +323,20 @@ public final class Hub: @unchecked Sendable {
         return Array(saved.lazy.filter { !others.contains($0.id) }.prefix(15))
     }
 
+    /// A process can exit at any moment. Its session is closed then, not open somewhere we can't reach.
+    private func dropExited() {
+        let gone = listed.filter { $0.pid != 0 && !Processes.isAlive($0.pid) }
+        guard !gone.isEmpty else { return }
+        listed.removeAll { row in gone.contains { $0.pid == row.pid } }
+        for row in gone where !saved.contains(where: { $0.id == row.id }) {
+            saved.insert(.init(id: row.id, cwd: row.cwd, title: row.name ?? "Untitled session", updatedAt: modified[row.id] ?? row.startedAt / 1000), at: 0)
+        }
+        lastScan = .distantPast; scanSaved()
+    }
+
     /// Joins conversations that VS Code started through our bridge.
     private func joinShared() {
-        let open = listed.count
-        listed.removeAll { $0.pid != 0 && !Processes.isAlive($0.pid) }
-        if listed.count != open { lastScan = .distantPast; scanSaved() }       // it's a closed session now
+        dropExited()
         for row in elsewhere {
             if let session = shared[row.pid] { if row.status == "idle" { session.confirmIdle() }; continue }
             let pid = row.pid
@@ -432,6 +444,7 @@ public final class Hub: @unchecked Sendable {
     }
 
     func snapshot() -> Snapshot {
+        dropExited()
         var result = Snapshot()
         result.macName = Host.current().localizedName ?? "Mac"
         result.editorConnected = editor == .on
@@ -468,7 +481,11 @@ public final class Hub: @unchecked Sendable {
             state.serverError = serverError
             state.editor = editor
             guard state != lastSent else { return }
-            if state.snapshot != lastSent?.snapshot { broadcast(["type": "state", "state": Hub.object(state.snapshot)]) }
+            if state.snapshot != lastSent?.snapshot {
+                broadcast(["type": "state", "state": Hub.object(state.snapshot)]) { !$0.quiet }
+                let quiet = state.snapshot.quiet
+                if quiet != lastSent?.snapshot.quiet { broadcast(["type": "state", "state": Hub.object(quiet)]) { $0.quiet } }
+            }
             lastSent = state
             DispatchQueue.main.async { self.onChange?(state) }
         }
@@ -478,9 +495,12 @@ public final class Hub: @unchecked Sendable {
         (try? JSONEncoder().encode(value)).flatMap { try? JSONSerialization.jsonObject(with: $0) } ?? NSNull()
     }
 
-    private func broadcast(_ message: [String: Any], session: String? = nil) {
-        guard !listeners.isEmpty, let data = try? JSONSerialization.data(withJSONObject: message) else { return }
-        for listener in listeners.values where session == nil || listener.session == session { listener.send(data) }
+    private func broadcast(_ message: [String: Any], session: String) { broadcast(message) { $0.session == session } }
+
+    private func broadcast(_ message: [String: Any], to wanted: (Listener) -> Bool) {
+        let those = listeners.values.filter(wanted)
+        guard !those.isEmpty, let data = try? JSONSerialization.data(withJSONObject: message) else { return }
+        those.forEach { $0.send(data) }
     }
 
     func addListener(_ listener: Listener) -> UUID {
@@ -488,7 +508,7 @@ public final class Hub: @unchecked Sendable {
         listeners[id] = listener
         if let session = listener.session { follow(session) }
         updateWatching()
-        if let data = try? JSONSerialization.data(withJSONObject: ["type": "state", "state": Hub.object(snapshot())]) { listener.send(data) }
+        if let data = try? JSONSerialization.data(withJSONObject: ["type": "state", "state": Hub.object(listener.quiet ? snapshot().quiet : snapshot())]) { listener.send(data) }
         refreshList()
         scanSaved()
         publish()

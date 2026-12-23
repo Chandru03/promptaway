@@ -34,7 +34,12 @@ enum class Move(val wire: String) { Ready("ready"), Busy("busy"), Pending("pendi
     val macName: String = "Your Mac", val readiness: Readiness = Readiness(),
     val sessions: List<Session> = emptyList(), val approvals: List<Approval> = emptyList(),
     val editorConnected: Boolean = false,
-)
+) {
+    /** An agent is working, waiting for this phone, or about to start on a prompt that waits. */
+    val isBusy get() = approvals.isNotEmpty() || sessions.any { s ->
+        s.mode == PromptMode.Direct && (s.status == Status.Working || s.status == Status.NeedsYou || s.move == Move.Pending || s.queue.any { it.held == null })
+    }
+}
 @Immutable data class Item(val id: String, val kind: String, val text: String, val tool: String?, val toolId: String?, val failed: Boolean)
 
 sealed interface Event {

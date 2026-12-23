@@ -18,6 +18,7 @@ The Mac's QR code holds `http://<address>:4587/pair#pair=<code>`. A code works o
 |---|---|---|
 | `GET /api/state` | | The state object below |
 | `GET /api/events?session=<id>` | | Server-sent events. `session` is optional. |
+| `GET /api/events?quiet=1` | | For a phone whose app is closed. See Events. |
 | `GET /api/sessions/<id>/messages` | | `{"items": [...]}`, the most recent 80 |
 | `POST /api/sessions` | `{"id", "folder", "text"}` | `{"session"}`. `folder` must be a `path` from the state. |
 | `POST /api/sessions/<id>/prompt` | `{"id", "text", "copy"?}` | `{"session"}`. `409` if `promptMode` is `copy` and `copy` isn't `true`. With it, the prompt starts a copy and the **new id** is returned. While Claude works, the prompt joins `queue` instead. |
@@ -52,6 +53,8 @@ Each event is JSON with a `type`:
 - `items`: new messages for the open session. Ignore ids you already have.
 - `draft`: live text for the open session. `reset` starts a new piece. Drop the draft when an `assistant` item arrives, and ignore more text until the next `reset`.
 - `ping`: every 15 seconds. Reconnect if nothing arrives for 35 seconds.
+
+With `quiet=1` only `state` comes, and only when an agent starts, stops or needs someone. Closed sessions, times, paths, prompt texts and the text of requests are left out, so use it for notifications and never to show a request. The ping comes every 2 minutes: reconnect after 150 quiet seconds. It causes no extra work on the Mac.
 
 Open the event stream first and load messages after its first event. That way nothing is missed.
 

@@ -34,6 +34,10 @@ class Storage(context: Context) {
         get() = prefs.getBoolean("listHidden", false)
         set(value) = prefs.edit().putBoolean("listHidden", value).apply()
 
+    var askedToNotify: Boolean
+        get() = prefs.getBoolean("askedToNotify", false)
+        set(value) = prefs.edit().putBoolean("askedToNotify", value).apply()
+
     var unsent: List<Unsent>
         get() = runCatching {
             val array = JSONArray(prefs.getString("unsent", "[]"))

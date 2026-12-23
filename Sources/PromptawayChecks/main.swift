@@ -44,6 +44,18 @@ do {
     check("the reachable one is preferred", Hub.onePerSession(rows) { $0.pid == 4 || $0.pid == 1 }.map(\.pid).sorted() == [1, 4])
 }
 
+// A phone in a pocket is only told what decides whether to notify someone
+do {
+    func info(_ status: SessionStatus, at time: Double, closed: Bool = false) -> SessionInfo { .init(id: "s", title: "T", project: "p", path: "/p", status: status, promptMode: .direct, startedFromPhone: false, updatedAt: time, closed: closed) }
+    var a = Snapshot(), b = Snapshot()
+    a.sessions = [info(.working, at: 1)]; b.sessions = [info(.working, at: 2)]; b.readiness.power = true
+    check("times and power don't wake the phone", a.quiet == b.quiet && a != b)
+    b.sessions = [info(.idle, at: 1)]
+    check("an agent finishing does", a.quiet != b.quiet)
+    a.approvals = [Approval(id: "x", sessionId: "s", sessionTitle: "T", project: "p", tool: "Bash", summary: "rm", detail: "rm secret", questions: nil, createdAt: 0)]
+    check("the request's text stays on the Mac", a.quiet.approvals.count == 1 && a.quiet.approvals[0].detail.isEmpty && a.quiet.approvals[0].summary.isEmpty)
+}
+
 // Who may connect
 check("this Mac may connect", AccessPolicy.allows(local: "127.0.0.1", remote: "127.0.0.1", tailscale: "100.101.1.2", localNetwork: false))
 check("Tailscale may connect", AccessPolicy.allows(local: "100.101.1.2", remote: "100.90.3.4", tailscale: "100.101.1.2", localNetwork: false))

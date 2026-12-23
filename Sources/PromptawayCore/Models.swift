@@ -84,6 +84,18 @@ public struct Snapshot: Codable, Equatable, Sendable {
     public var sessions: [SessionInfo] = []
     public var approvals: [Approval] = []
     public init() {}
+
+    /// Only what decides whether to notify someone, so a phone in a pocket is woken rarely. Requests are cut, so never show them from this.
+    var quiet: Snapshot {
+        var result = Snapshot()
+        result.macName = macName
+        result.sessions = sessions.filter { !$0.closed }.map {
+            SessionInfo(id: $0.id, title: $0.title, project: $0.project, path: "", status: $0.status, promptMode: $0.promptMode, startedFromPhone: $0.startedFromPhone,
+                        updatedAt: 0, move: $0.move, queue: $0.queue.map { QueuedPrompt(id: $0.id, text: "", held: $0.held) })
+        }.sorted { $0.id < $1.id }
+        result.approvals = approvals.map { var one = $0; one.detail = ""; one.summary = ""; one.questions = one.questions.map { _ in [] }; return one }
+        return result
+    }
 }
 
 public struct TranscriptItem: Codable, Equatable, Sendable {
