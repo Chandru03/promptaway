@@ -27,7 +27,7 @@ struct Readiness: Equatable {
 struct MacState: Equatable {
     var macName = "Your Mac", readiness = Readiness(), sessions: [Session] = [], approvals: [Approval] = []
 }
-struct Item: Equatable { var id: String, kind: String, text: String, tool: String? = nil, toolId: String? = nil, failed = false }
+struct Item: Equatable { var id: String, kind: String, text: String, tool: String? = nil, toolId: String? = nil, failed = false, time: String? = nil }
 
 /// What a session can be set to, and what it's set to now. The Mac sends the wording too.
 struct Setup: Equatable {
@@ -177,7 +177,7 @@ enum Wire {
 
     static func items(_ value: Any?) -> [Item] {
         list(value).compactMap { i in
-            (i["id"] as? String).map { Item(id: $0, kind: text(i["kind"]), text: text(i["text"]), tool: i["tool"] as? String, toolId: i["toolId"] as? String, failed: flag(i["failed"])) }
+            (i["id"] as? String).map { Item(id: $0, kind: text(i["kind"]), text: text(i["text"]), tool: i["tool"] as? String, toolId: i["toolId"] as? String, failed: flag(i["failed"]), time: i["time"] as? String) }
         }
     }
 

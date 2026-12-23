@@ -173,7 +173,10 @@ async function load(id) {
   if (mine !== loadId || id !== current || result.offline) return;
   if (result.error) { toast(result.error); return; }
   const live = items;
-  items = result.items; merge(live);
+  // The Mac sends only the latest messages. Older ones we had stay above, and ones that arrived meanwhile stay below.
+  const known = new Set(result.items.map((i) => i.id)), meet = live.findIndex((i) => known.has(i.id)), end = result.items.at(-1)?.time || '';
+  items = (meet < 0 ? [] : live.slice(0, meet)).concat(result.items);
+  merge(meet < 0 ? live.filter((i) => (i.time || '~') >= end) : live.slice(meet));
   renderLog(true);
 }
 function merge(more) {

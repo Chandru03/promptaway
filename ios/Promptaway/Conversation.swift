@@ -18,10 +18,19 @@ struct Conversation {
 
     var isWriting: Bool { rows.last?.id == "draft" }
 
-    /// Messages just loaded, plus any that arrived live in the meantime.
+    /// The Mac sends only the latest messages. Ones we already had from before those stay above, and ones that arrived live in the meantime stay below.
     func loaded(_ recent: [Item]) -> Conversation {
-        let known = Set(recent.map(\.id))
-        return with(recent + items.filter { !known.contains($0.id) }, draft, draftOpen)
+        let known = Set(recent.map(\.id)), older: ArraySlice<Item>, newer: [Item]
+        if let meet = items.firstIndex(where: { known.contains($0.id) }) {
+            older = items[..<meet]
+            newer = items[meet...].filter { !known.contains($0.id) }
+        } else {
+            // Nothing in common, so there may be a gap. Keep only what's newer than the loaded messages.
+            older = []
+            let end = recent.last?.time ?? ""
+            newer = items.filter { ($0.time ?? "~") >= end }       // "~" sorts after any date
+        }
+        return with(Array((older + recent + newer).suffix(400)), draft, draftOpen)
     }
 
     func added(_ more: [Item]) -> Conversation {
