@@ -32,9 +32,15 @@ Updated 2026-12-23. Mac app and first Android app, both 0.1.0. The Android app a
 - "Allow for this session" isn't offered on the phone. Each request is allowed once.
 
 ## Next
-Chandru's requests from 2026-12-23, not started:
+Chandru's requests from 2026-12-23, designed but no code yet:
 - **Notifications** when Claude asks something, also with the phone locked: "This agent is waiting for your answer", or "3 questions are waiting". Tapping opens the question, and the keyboard behaves when typing.
 - **Sending while Claude works:** queue the next message and show it as queued, send again to force it through at once, a visible Stop button, and a button to move the running task to the background.
+- **Also:** a session that can't be prompted still shows a text field on Android. Hide it.
+
+Design:
+- `Hub` holds the queue and saves it, so it can be seen, removed and kept through a restart. It sends the next message when the turn ends. "Send now" interrupts, then sends that one first.
+- "Run in background" shows only while a command can be moved. The bridge must pass on the task messages and allow `background_tasks`.
+- Notifications: Chandru agreed that Android stays connected in the background only while a session is working or waiting for an answer, through a foreground service, then disconnects. That connection gets only changes that matter, with rare pings. Notifications hide the question's text on the lock screen.
 
 Then:
 1. Use the Android app over Tailscale for a few days, with VS Code connected.

@@ -7,7 +7,8 @@ Facts that took effort to learn. Checked on 2026-12-23 with Claude Code 2.1.312 
 - Permission request: `control_request` with subtype `can_use_tool`. Reply with `control_response` holding `{behavior: "allow", updatedInput}` or `{behavior: "deny", message}`.
 - `AskUserQuestion` arrives the same way. Allow it with `updatedInput.answers`, a map from question text to the chosen label.
 - Stop a turn: send `control_request` with subtype `interrupt`. The turn ends with an error result, which isn't a failure.
-- Read in Claude Code 2.1.312's own schema, not tried yet: a user message takes `priority` `now`, `next` or `later`. Control requests `cancel_async_message` (`message_uuid`) drops a queued prompt, and `background_tasks` (optional `tool_use_id`) moves running commands and subagents to the background, like Ctrl+B.
+- Queueing, tested on 2.1.312: a user message with `priority` `later` waits for the turn to end, and with none it's slipped in between two tool calls. `now` waits for the running command, so forcing needs an `interrupt`. That stops a command at once, and queued messages then run. `cancel_async_message` (`message_uuid`) drops a queued one.
+- `background_tasks` moves running commands to the background, and the turn goes on. It only works after `system/task_started`, about 5 s into a command. Before that it succeeds but does nothing. `system/background_tasks_changed` lists what's still running, and Claude takes a turn by itself when one ends, so don't close that process.
 - `--resume <old> --fork-session --session-id <new>` lets us choose the copy's id.
 - `claude agents --json` lists VS Code sessions too, although the docs are unclear. It takes about 0.1 s and 146 MB while it runs.
 - Conversations are at `~/.claude/projects/<folder>/<session id>.jsonl`. The format is internal. One real file was 1.6 GB, and most bytes are records we don't need. Skip rows with `isMeta`, `isSidechain`, or an `origin.kind` other than `human`.

@@ -5,6 +5,7 @@ Newest first. Edit an entry if it changes, and say why.
 | Decision | Why |
 |---|---|
 | Google Sans everywhere, with a fixed-width font for code | Chandru asked for it. It's under the Open Font License. `scripts/make-font.py` trims it from 5 MB to 318 KB (Latin, Greek, Cyrillic, Vietnamese), and other scripts use the system font. The trimmed file is named "Promptaway Sans" inside, because Google Sans is a trademark and this is a modified version. |
+| Android may stay connected in the background, but only while Claude is working or waiting for an answer (agreed, not built) | Chandru wants a notification when Claude asks something, and low battery use. Work started at the Mac while the app is closed won't notify. |
 | A shared session stays promptable while its connection is being repaired, and prompts wait up to 10 seconds | Chandru saw sessions turn read-only at random and called it a reliability bug. Only a session that can't be joined for 10 seconds says so. |
 | The Mac writes the reason a session can't be prompted (`note`) | The phones guessed "started before VS Code was connected", which was often wrong. One wording for every app. |
 | The phone lists sessions closed in the last two weeks and continues them, same id | VS Code may be closed while the Mac is at the office. The Mac asks `claude agents` again just before opening one, and lets go of it when someone opens it in an editor, so two processes don't share a conversation. Sessions run by scripts (`sdk` entry points) are left out. |
