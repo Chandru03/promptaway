@@ -4,6 +4,7 @@ Newest first. Edit an entry if it changes, and say why.
 
 | Decision | Why |
 |---|---|
+| The `/` list leaves out `clear`, `model`, `effort` and commands for the Mac's own window | `clear` moves to another conversation, which would strand the phone. Model and effort have buttons, and changing them by command isn't announced, so the phone would show the old ones. Typing them by hand still works. |
 | The phone offers only the models, efforts and modes that the session's own Claude reports | VS Code and the terminal can have different versions with different models. A list in the app would be wrong for one of them. |
 | Bypass permissions can't be chosen on the phone. The Mac app and the bridge both refuse it | A phone that can switch off every question is too much to lose with the phone. It's still shown if the Mac chose it. |
 | The bridge rebuilds each settings request from known parts, and passes on only the model and effort from Claude's settings | The full reply can hold the person's keys. |
