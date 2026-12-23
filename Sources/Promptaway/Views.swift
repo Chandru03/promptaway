@@ -117,7 +117,7 @@ struct Popover: View {
                     .toggleStyle(.switch).labelsHidden().tint(Theme.dusk)
             }
             ForEach(model.approvals.prefix(2)) { ApprovalCard(approval: $0) }
-            let sessions = model.state.snapshot.sessions
+            let sessions = model.openSessions
             if sessions.isEmpty {
                 Text(model.state.claudeFound ? "No Claude Code sessions are open. Start one and it will appear here." : "Claude Code wasn't found on this Mac. Install it, then reopen Promptaway.")
                     .font(.text).foregroundStyle(Theme.soft).fixedSize(horizontal: false, vertical: true)
@@ -289,7 +289,7 @@ extension UnevenRoundedRectangle {
 struct SessionsPage: View {
     @Environment(AppModel.self) private var model
     var body: some View {
-        let sessions = model.state.snapshot.sessions
+        let sessions = model.openSessions
         LazyVStack(spacing: 3) {
             ForEach(model.approvals) { ApprovalCard(approval: $0).padding(.bottom, 8) }
             if model.state.editor != .notInstalled { EditorCard().padding(.bottom, 10) }
@@ -309,12 +309,12 @@ struct EditorCard: View {
     @Environment(AppModel.self) private var model
     var body: some View {
         let status = model.state.editor
-        let waiting = model.state.snapshot.sessions.contains { $0.promptMode != .direct }
+        let waiting = Set(model.openSessions.filter(\.needsReload).map(\.project)).sorted()
         HStack(alignment: .center, spacing: 14) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(status == .on ? "VS Code is connected" : "Use the same sessions on your phone").font(.heading).foregroundStyle(Theme.ink)
                 Text(status == .usedByAnotherApp ? "VS Code already starts Claude Code through another program, so Promptaway can't share its sessions." :
-                     status == .on ? (waiting ? "Some sessions were opened before you connected. Reload their VS Code window to use them on your phone." :
+                     status == .on ? (!waiting.isEmpty ? "Not connected yet: \(waiting.joined(separator: ", ")). In \(waiting.count == 1 ? "its VS Code window" : "their VS Code windows"), press Cmd+Shift+P and choose Reload Window. You only do this once." :
                         "Prompts, replies and approvals stay in step on both.") :
                         "Connect VS Code to keep prompts, replies and approvals in step on both. This adds one line to VS Code's settings. While it's on, Claude Code can't look at your open tabs or terminal by itself.")
                     .font(.text).foregroundStyle(Theme.soft).fixedSize(horizontal: false, vertical: true)

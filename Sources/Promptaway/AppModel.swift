@@ -34,6 +34,8 @@ final class AppModel {
     }
 
     var readiness: Readiness { state.snapshot.readiness }
+    /// The phone also lists closed sessions. On the Mac you can open those yourself.
+    var openSessions: [SessionInfo] { state.snapshot.sessions.filter { !$0.closed } }
     var approvals: [Approval] { state.snapshot.approvals }
 
     // MARK: Reachability

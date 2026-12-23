@@ -3,7 +3,8 @@ import Foundation
 /// A live Claude conversation: one we started, or one shared with VS Code.
 protocol Conversation: AnyObject {
     var isWorking: Bool { get }
-    func send(prompt: String)
+    /// False when it certainly didn't arrive.
+    func send(prompt: String) -> Bool
     func answer(_ requestId: String, _ response: [String: Any])
     func interrupt()
 }
@@ -135,9 +136,10 @@ final class Runner: Conversation {
         do { try process.run() } catch { return nil }
     }
 
-    func send(prompt: String) {
+    func send(prompt: String) -> Bool {
+        guard write(["type": "user", "message": ["role": "user", "content": prompt]]) else { return false }
         stream.setWorking(true)
-        write(["type": "user", "message": ["role": "user", "content": prompt]])
+        return true
     }
 
     func answer(_ requestId: String, _ response: [String: Any]) {
@@ -158,11 +160,12 @@ final class Runner: Conversation {
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5) { if process.isRunning { process.terminate() } }
     }
 
-    private func write(_ object: [String: Any]) {
-        guard !closed, var data = try? JSONSerialization.data(withJSONObject: object) else { return }
+    @discardableResult
+    private func write(_ object: [String: Any]) -> Bool {
+        guard !closed, var data = try? JSONSerialization.data(withJSONObject: object) else { return false }
         data.append(10)
         stream.touch()
-        do { try input.fileHandleForWriting.write(contentsOf: data) } catch { log("write to claude failed") }
+        do { try input.fileHandleForWriting.write(contentsOf: data); return true } catch { log("write to claude failed"); return false }
     }
 
     private func ended(_ status: Int32) {

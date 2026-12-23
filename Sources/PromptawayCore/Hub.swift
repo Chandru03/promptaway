@@ -31,13 +31,16 @@ public final class Hub: @unchecked Sendable {
 
     private var listed: [ClaudeCLI.Listed] = []
     private var runners: [String: Runner] = [:]
-    private var ownPids: Set<Int32> = []
+    private var own: [Int32: String] = [:]                // Claude processes we started, also ones still closing
     private var shared: [Int32: SharedSession] = [:]      // open in VS Code, by Claude's process id
+    private var unreachable: [Int32: Date] = [:]          // since when joining has failed
+    private var rejoinScheduled = false
     private var approvals: [Approval] = []
     private var asked: [String: (input: [String: Any], by: Conversation)] = [:]
     private var editor = EditorSetup.Status.notInstalled
     private var errors: [String: String] = [:]
     private var modified: [String: Double] = [:]
+    private var saved: [Transcript.Saved] = [], lastScan = Date.distantPast, hasListed = false
     private var claudeFound = true, prepared = false
     private var serverError: String?
     private var addresses = Addresses()
@@ -70,14 +73,13 @@ public final class Hub: @unchecked Sendable {
         queue.async { [self] in
             addresses = .current()
             awake.set(store.state.available)
+            for (pid, id) in store.state.running ?? [:] { if let pid = Int32(pid), Processes.isOurs(pid) { own[pid] = id } }
             editor = EditorSetup.status(home: store.folder)
             if editor == .on { EditorSetup.installLauncher(home: store.folder) }     // the app may have moved
-            // Accept phones only once Claude can be started, so an early prompt isn't refused.
+            // Accept phones only once we know what's running, so none sees a half-empty list or has a prompt refused.
             cli.prepare { url in
                 self.queue.async { [self] in
                     claudeFound = url != nil
-                    prepared = true
-                    if store.state.available { startServer() }
                     watchSessions()
                     refreshList()
                 }
@@ -108,7 +110,8 @@ public final class Hub: @unchecked Sendable {
 
     private func tick() {
         // Free Claude processes that have been quiet for five minutes. They resume on the next prompt.
-        for runner in runners.values where !runner.isWorking && runner.lastActive.timeIntervalSinceNow < -300 { runner.finish() }
+        for runner in runners.values where !runner.isWorking && runner.lastActive.timeIntervalSinceNow < -300 { release(runner) }
+        scanSaved()
         if store.state.available, server?.isReady != true { restartServer() }
         editor = EditorSetup.status(home: store.folder)
         networkChanged()
@@ -256,14 +259,66 @@ public final class Hub: @unchecked Sendable {
             self.queue.async { [self] in
                 listing = false
                 lastListed = Date()
-                if let rows { listed = rows; joinShared(); updateModified(); publish() }
+                if let rows { apply(rows) }
+                if !prepared {
+                    prepared = true
+                    if store.state.available { startServer() }
+                }
                 if listAgain { listAgain = false; refreshList() }
             }
         }
     }
 
+    private func apply(_ rows: [ClaudeCLI.Listed]) {
+        // The answer can be a moment old, and a joined session is open for as long as its process lives.
+        let known = Set(rows.map(\.pid))
+        listed = rows.filter { $0.pid == 0 || Processes.isAlive($0.pid) }
+            + listed.filter { shared[$0.pid] != nil && !known.contains($0.pid) && Processes.isAlive($0.pid) }
+        let ours = own.filter { Processes.isOurs($0.key) }
+        if ours != own { own = ours; saveOwn() }
+        hasListed = true
+        joinShared()
+        // Someone opened a session we had continued. It's theirs again as soon as the turn is over.
+        for row in elsewhere { if let runner = runners[row.id], !runner.isWorking { release(runner) } }
+        updateModified()
+        scanSaved()
+        publish()
+    }
+
+    private func saveOwn() {
+        store.state.running = Dictionary(uniqueKeysWithValues: own.map { (String($0.key), $0.value) })
+        store.save()
+    }
+
+    /// An earlier process for this conversation that hasn't finished closing. Never start a second one beside it.
+    private func isClosing(_ id: String) -> Bool {
+        own.contains { $0.value == id && $0.key != runners[id]?.pid && Processes.isOurs($0.key) }
+    }
+
+    /// From here on nothing is sent to it, so a prompt can't be lost while it closes.
+    private func release(_ runner: Runner) {
+        runner.finish()
+        if runners[runner.sessionId] === runner { runners[runner.sessionId] = nil }
+    }
+
+    /// Looks for closed sessions, but only while a phone is there to see them.
+    private func scanSaved() {
+        guard !listeners.isEmpty, lastScan.timeIntervalSinceNow < -20 else { return }
+        lastScan = Date()
+        Transcript.recent { found in self.queue.async { self.saved = found; self.publish() } }
+    }
+
+    private var closed: [Transcript.Saved] {
+        guard hasListed else { return [] }       // until then, an open session could look closed
+        let others = Set(listed.map(\.id) + store.state.sessions.map(\.id))
+        return Array(saved.lazy.filter { !others.contains($0.id) }.prefix(15))
+    }
+
     /// Joins conversations that VS Code started through our bridge.
     private func joinShared() {
+        let open = listed.count
+        listed.removeAll { $0.pid != 0 && !Processes.isAlive($0.pid) }
+        if listed.count != open { lastScan = .distantPast; scanSaved() }       // it's a closed session now
         for row in elsewhere {
             if let session = shared[row.pid] { if row.status == "idle" { session.confirmIdle() }; continue }
             let pid = row.pid
@@ -273,9 +328,32 @@ public final class Hub: @unchecked Sendable {
                 guard let id = self.listed.first(where: { $0.pid == pid })?.id else { return }
                 self.handle(event, session: id, from: session)
             }
+            if shared[pid] != nil { unreachable[pid] = nil }
+            else if canJoin(row) { if unreachable[pid] == nil { unreachable[pid] = Date() }; rejoinSoon() }
         }
         for (pid, session) in shared where !listed.contains(where: { $0.pid == pid }) { session.leave(); shared[pid] = nil }
+        unreachable = unreachable.filter { entry in listed.contains { $0.pid == entry.key } }
         updateWatching()
+    }
+
+    private func canJoin(_ row: ClaudeCLI.Listed) -> Bool { SharedSession.canJoin(pid: row.pid, home: store.folder) }
+
+    /// Tries again quickly for ten seconds. After that the regular look at the list keeps trying.
+    private func rejoinSoon() {
+        guard !rejoinScheduled, unreachable.values.contains(where: { $0.timeIntervalSinceNow > -10 }) else { return }
+        rejoinScheduled = true
+        queue.asyncAfter(deadline: .now() + 0.3) { self.rejoinScheduled = false; self.joinShared(); self.publish() }
+    }
+
+    /// Why a session that's open elsewhere can't be prompted. Says only what we know to be true.
+    private func note(for row: ClaudeCLI.Listed) -> (text: String, needsReload: Bool) {
+        let path = Processes.path(row.pid)
+        if canJoin(row) { return ("Your Mac can't reach this session right now. It keeps trying.", false) }
+        if path.contains("/.vscode/extensions/") {
+            return editor == .on ? ("This session isn't connected to your phone yet, so you can only follow it here. To connect it, reload its VS Code window once: press Cmd+Shift+P and choose Reload Window.", true)
+                                 : ("You can follow this session here. To prompt it too, open Promptaway on your Mac, choose Sessions, then Connect.", false)
+        }
+        return ("This session is open in \(path.contains("/extensions/") ? "another editor" : "a terminal"), so you can only follow it here. Once it's closed on your Mac, you can carry on with it from your phone.", false)
     }
 
     /// Live text is only sent across while a phone has that conversation open.
@@ -293,7 +371,7 @@ public final class Hub: @unchecked Sendable {
     }
 
     /// Sessions open in an editor or terminal, not ones Promptaway runs.
-    private var elsewhere: [ClaudeCLI.Listed] { listed.filter { !ownPids.contains($0.pid) } }
+    private var elsewhere: [ClaudeCLI.Listed] { listed.filter { own[$0.pid] == nil } }
 
     private func sessions() -> [SessionInfo] {
         let home = NSHomeDirectory()
@@ -302,10 +380,13 @@ public final class Hub: @unchecked Sendable {
         let outsideIds = Set(outside.map(\.id))
         let week = Date().timeIntervalSince1970 - 7 * 86_400
 
+        // Ours, but from before a restart: it can still be finishing its turn.
+        let finishing = Set(listed.filter { own[$0.pid] != nil && $0.status != "idle" }.map(\.id))
+
         var result = store.state.sessions.filter { !outsideIds.contains($0.id) && ($0.updatedAt > week || runners[$0.id] != nil) }.suffix(20).map { session in
             SessionInfo(id: session.id, title: session.title, project: (session.cwd as NSString).lastPathComponent, path: short(session.cwd),
-                        status: approvals.contains { $0.sessionId == session.id } ? .needsYou : runners[session.id]?.isWorking == true ? .working : .idle,
-                        promptMode: .direct, startedFromPhone: true, updatedAt: max(session.updatedAt, modified[session.id] ?? 0), error: errors[session.id])
+                        status: approvals.contains { $0.sessionId == session.id } ? .needsYou : (runners[session.id]?.isWorking ?? finishing.contains(session.id)) ? .working : .idle,
+                        promptMode: .direct, startedFromPhone: session.reopened != true, updatedAt: max(session.updatedAt, modified[session.id] ?? 0), error: errors[session.id])
         }
         result += outside.map { row in
             if let live = shared[row.pid] {
@@ -314,10 +395,21 @@ public final class Hub: @unchecked Sendable {
                                    status: mine ? .needsYou : live.isWorking ? .working : .idle, promptMode: .direct, startedFromPhone: false,
                                    updatedAt: modified[row.id] ?? row.startedAt / 1000, error: errors[row.id])
             }
+            // The connection dropped for a moment. Prompts wait for it, so nothing changes for the person.
+            if canJoin(row), (unreachable[row.pid] ?? Date()).timeIntervalSinceNow > -10 {
+                return SessionInfo(id: row.id, title: row.name ?? "Untitled session", project: (row.cwd as NSString).lastPathComponent, path: short(row.cwd),
+                                   status: row.status == "idle" ? .idle : .working, promptMode: .direct, startedFromPhone: false,
+                                   updatedAt: modified[row.id] ?? row.startedAt / 1000)
+            }
+            let note = note(for: row)
             let status: SessionStatus = row.waitingFor != nil || row.status == "waiting" ? .waitingAtMac : row.status == "idle" ? .idle : .working
             return SessionInfo(id: row.id, title: row.name ?? "Untitled session", project: (row.cwd as NSString).lastPathComponent, path: short(row.cwd),
-                               status: status, promptMode: status == .idle ? .copy : .blocked, startedFromPhone: false,
-                               updatedAt: modified[row.id] ?? row.startedAt / 1000)
+                               status: status, promptMode: status == .idle && !canJoin(row) ? .copy : .blocked, startedFromPhone: false,
+                               updatedAt: modified[row.id] ?? row.startedAt / 1000, note: note.text, needsReload: note.needsReload)
+        }
+        result += closed.map {
+            SessionInfo(id: $0.id, title: $0.title, project: ($0.cwd as NSString).lastPathComponent, path: short($0.cwd), status: .idle,
+                        promptMode: .direct, startedFromPhone: false, updatedAt: $0.updatedAt, closed: true)
         }
         let order: [SessionStatus: Int] = [.needsYou: 0, .waitingAtMac: 1, .working: 2, .idle: 3]
         return result.sorted { (order[$0.status]!, -$0.updatedAt) < (order[$1.status]!, -$1.updatedAt) }
@@ -326,6 +418,7 @@ public final class Hub: @unchecked Sendable {
     func snapshot() -> Snapshot {
         var result = Snapshot()
         result.macName = Host.current().localizedName ?? "Mac"
+        result.editorConnected = editor == .on
         result.readiness.awake = awake.isHeld
         result.readiness.power = Power.isPluggedIn
         result.readiness.restart = restartsAutomatically
@@ -337,7 +430,7 @@ public final class Hub: @unchecked Sendable {
 
     /// Folders a phone may start a new session in: only ones already in use with Claude.
     private func folder(for path: String) -> String? {
-        let known = Set(listed.map(\.cwd) + store.state.sessions.map(\.cwd))
+        let known = Set(listed.map(\.cwd) + store.state.sessions.map(\.cwd) + closed.map(\.cwd))
         return known.first { $0 == path || ($0 as NSString).abbreviatingWithTildeInPath == path }
     }
 
@@ -381,6 +474,7 @@ public final class Hub: @unchecked Sendable {
         updateWatching()
         if let data = try? JSONSerialization.data(withJSONObject: ["type": "state", "state": Hub.object(snapshot())]) { listener.send(data) }
         refreshList()
+        scanSaved()
         publish()
         return id
     }
@@ -400,7 +494,7 @@ public final class Hub: @unchecked Sendable {
     // MARK: Conversations
 
     private func cwd(of id: String) -> String? {
-        listed.first { $0.id == id }?.cwd ?? store.state.sessions.first { $0.id == id }?.cwd
+        listed.first { $0.id == id }?.cwd ?? store.state.sessions.first { $0.id == id }?.cwd ?? saved.first { $0.id == id }?.cwd
     }
 
     /// Reads recent messages away from the hub queue, because files can be large.
@@ -427,7 +521,31 @@ public final class Hub: @unchecked Sendable {
         runners[id] ?? listed.first { $0.id == id && shared[$0.pid] != nil }.flatMap { shared[$0.pid] }
     }
 
-    func prompt(_ id: String, text: String, receipt: String, copy: Bool = false) -> Result<String, HubError> {
+    /// Before opening a conversation that isn't running, asks Claude Code again whether something else has it open.
+    func prompt(_ id: String, text: String, receipt: String, copy: Bool, until: Date = Date().addingTimeInterval(10), done: @escaping (Result<String, HubError>) -> Void) {
+        // A dropped connection or a process that's still closing is over in a moment, so wait for it.
+        let joining = conversation(id) == nil && elsewhere.contains { $0.id == id && canJoin($0) }
+        if store.state.receipts[receipt] == nil, joining || isClosing(id) {
+            guard until > Date() else { return done(.failure(HubError(503, "This session is still busy on your Mac. Your prompt wasn't sent. Try again in a moment."))) }
+            if joining { joinShared() }
+            queue.asyncAfter(deadline: .now() + 0.25) { self.prompt(id, text: text, receipt: receipt, copy: copy, until: until, done: done) }
+            return
+        }
+        let isOpen = conversation(id) != nil || elsewhere.contains { $0.id == id }
+        guard !isOpen, store.state.receipts[receipt] == nil, claudeFound, cwd(of: id) != nil else { return done(prompt(id, text: text, receipt: receipt, copy: copy)) }
+        cli.list { rows in
+            self.queue.async { [self] in
+                guard let rows else { return done(.failure(HubError(503, "Your Mac couldn't check whether this session is open. Try again."))) }
+                apply(rows)
+                if !store.state.sessions.contains(where: { $0.id == id }), let old = closed.first(where: { $0.id == id }) {
+                    addSession(id, cwd: old.cwd, title: old.title, reopened: true)
+                }
+                done(prompt(id, text: text, receipt: receipt, copy: copy))
+            }
+        }
+    }
+
+    private func prompt(_ id: String, text: String, receipt: String, copy: Bool) -> Result<String, HubError> {
         if let earlier = store.state.receipts[receipt] { return .success(earlier) }
         guard claudeFound else { return .failure(HubError(503, "Claude Code wasn't found on this Mac.")) }
         let target: String, runner: Conversation
@@ -446,6 +564,7 @@ public final class Hub: @unchecked Sendable {
             runner = started
             addSession(target, cwd: outside.cwd, title: "Copy of \(outside.name ?? text)")
         } else if let known = store.state.sessions.first(where: { $0.id == id }) {
+            guard !isClosing(id) else { return .failure(HubError(503, "This session is still busy on your Mac. Your prompt wasn't sent. Try again in a moment.")) }
             target = id
             if let running = runners[id] { runner = running }
             else {
@@ -455,8 +574,7 @@ public final class Hub: @unchecked Sendable {
                 runner = started
             }
         } else { return .failure(HubError(404, "This session is no longer on your Mac.")) }
-        deliver(text, to: runner, session: target, receipt: receipt)
-        return .success(target)
+        return deliver(text, to: runner, session: target, receipt: receipt)
     }
 
     func newSession(folder path: String, text: String, receipt: String) -> Result<String, HubError> {
@@ -465,34 +583,33 @@ public final class Hub: @unchecked Sendable {
         let id = UUID().uuidString.lowercased()
         guard let runner = startRunner(id, cwd: cwd, start: .new) else { return .failure(startError) }
         addSession(id, cwd: cwd, title: text)
-        deliver(text, to: runner, session: id, receipt: receipt)
-        return .success(id)
+        return deliver(text, to: runner, session: id, receipt: receipt)
     }
 
     private var startError: HubError { HubError(503, "Claude couldn't start. Wait for another session to finish, then try again.") }
 
-    private func deliver(_ text: String, to runner: Conversation, session: String, receipt: String) {
+    private func deliver(_ text: String, to runner: Conversation, session: String, receipt: String) -> Result<String, HubError> {
+        guard runner.send(prompt: text) else { return .failure(HubError(503, "Your prompt didn't reach Claude. Try again.")) }
         errors[session] = nil
         store.remember(receipt: receipt, session: session)
         if let index = store.state.sessions.firstIndex(where: { $0.id == session }) {
             store.state.sessions[index].updatedAt = Date().timeIntervalSince1970
         }
         store.save()
-        runner.send(prompt: text)
         publish()
+        return .success(session)
     }
 
-    private func addSession(_ id: String, cwd: String, title: String) {
+    private func addSession(_ id: String, cwd: String, title: String, reopened: Bool? = nil) {
         let now = Date().timeIntervalSince1970, line = title.oneLine
-        store.state.sessions.append(ManagedSession(id: id, cwd: cwd, title: line.count > 60 ? line.prefix(60) + "…" : line, createdAt: now, updatedAt: now))
+        store.state.sessions.append(ManagedSession(id: id, cwd: cwd, title: line.count > 60 ? line.prefix(60) + "…" : line, createdAt: now, updatedAt: now, reopened: reopened))
         if store.state.sessions.count > 100 { store.state.sessions.removeFirst() }
     }
 
     private func startRunner(_ id: String, cwd: String, start: Runner.Start) -> Runner? {
         if runners.count >= 6 {
             guard let quiet = runners.values.filter({ !$0.isWorking }).min(by: { $0.lastActive < $1.lastActive }) else { return nil }
-            quiet.finish()
-            runners[quiet.sessionId] = nil
+            release(quiet)
         }
         weak var created: Runner?
         guard let runner = Runner(cli: cli, sessionId: id, cwd: cwd, start: start, queue: queue, onEvent: { [weak self] event in
@@ -500,13 +617,15 @@ public final class Hub: @unchecked Sendable {
         }) else { return nil }
         created = runner
         runners[id] = runner
-        ownPids.insert(runner.pid)
+        own[runner.pid] = id
+        saveOwn()
         return runner
     }
 
     private func handle(_ event: ClaudeStream.Event, session id: String, from source: Conversation) {
         switch event {
         case .working(let working):
+            if !working { refreshList() }
             if working { errors[id] = nil }
             else { dropApprovals { $0.sessionId == id }; broadcast(["type": "draft", "session": id, "reset": true, "text": ""], session: id) }
         case .draft(let reset, let text):
@@ -536,9 +655,13 @@ public final class Hub: @unchecked Sendable {
         case .ended:
             dropApprovals { $0.sessionId == id }
             if let runner = source as? Runner {
-                ownPids.remove(runner.pid); listed.removeAll { $0.pid == runner.pid }
+                own[runner.pid] = nil; listed.removeAll { $0.pid == runner.pid }
+                saveOwn()
                 if runners[id] === runner { runners[id] = nil }
-            } else if let session = source as? SharedSession { shared[session.pid] = nil }
+            } else if let session = source as? SharedSession {
+                shared[session.pid] = nil
+                queue.async { self.joinShared(); self.publish() }     // it may only have been the connection
+            }
             refreshList()
         }
         publish()

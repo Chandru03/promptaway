@@ -5,6 +5,17 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.res.painterResource
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -83,10 +94,19 @@ private fun Panes(model: AppModel, posture: Posture) = Column(Modifier.fillMaxSi
             val book = posture as? Posture.Book
             val list = if (book != null) with(density) { book.left.toDp() } else if (maxWidth >= 840.dp) 344.dp else 296.dp
             Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(if (offline) WindowInsetsSides.Bottom else WindowInsetsSides.Vertical))) {
-                Home(model, Modifier.width(list).fillMaxHeight().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start)), twoPane = true)
+                // Half open like a book, each side of the hinge keeps its own pane.
+                val hidden = model.listHidden && book == null
+                val shown by animateDpAsState(if (hidden) 0.dp else list, spring(stiffness = Spring.StiffnessMediumLow), label = "list")
+                // The list keeps its full width and slides out, so its text never rewraps on the way.
+                if (shown > 0.dp) Box(Modifier.width(shown).fillMaxHeight().clipToBounds()) {
+                    Home(model, Modifier.wrapContentWidth(Alignment.End, unbounded = true).width(list).fillMaxHeight().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start)),
+                        twoPane = true, onHide = if (book == null) ({ model.hideList(true) }) else null)
+                }
                 if (book != null) Spacer(Modifier.width(with(density) { book.gap.toDp() }))
-                Box(Modifier.weight(1f).fillMaxHeight().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End)), Alignment.TopCenter) {
-                    if (open == null) Inbox(model) else Chat(model, open, onBack = null)
+                val edges = if (hidden) WindowInsetsSides.Horizontal else WindowInsetsSides.End
+                Box(Modifier.weight(1f).fillMaxHeight().windowInsetsPadding(WindowInsets.safeDrawing.only(edges)), Alignment.TopCenter) {
+                    if (open == null) Inbox(model) else Chat(model, open, onBack = null, Modifier.padding(start = if (hidden) 56.dp else 0.dp))
+                    if (hidden) ShowList(model, Modifier.align(Alignment.TopStart).padding(8.dp, 8.dp))
                 }
             }
         } else {
@@ -100,6 +120,14 @@ private fun Panes(model: AppModel, posture: Posture) = Column(Modifier.fillMaxSi
             }
         }
     }
+}
+
+/** Brings the list back. A lamp dot says that a session you can't see is waiting for you. */
+@Composable
+private fun ShowList(model: AppModel, modifier: Modifier) = Box(modifier) {
+    val waiting = model.mac?.sessions.orEmpty().any { it.id != model.openId && (it.status == Status.NeedsYou || it.status == Status.WaitingAtMac) }
+    IconButton({ model.hideList(false) }) { Icon(painterResource(R.drawable.panel), if (waiting) "Show sessions. One needs you" else "Show sessions") }
+    if (waiting) Box(Modifier.align(Alignment.TopEnd).padding(7.dp).size(11.dp).clip(CircleShape).background(palette.lamp))
 }
 
 /** Waits a moment, so a quick reconnect when the app opens doesn't flash a warning. */

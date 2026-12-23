@@ -16,7 +16,10 @@ final class SharedSession: Conversation {
 
     static func socketPath(pid: Int32, home: URL) -> String { home.appendingPathComponent("bridges/\(pid).sock").path }
 
-    /// Returns nil when this session wasn't started through the bridge.
+    /// True for a session that was started through the bridge, whether or not we've joined it yet.
+    static func canJoin(pid: Int32, home: URL) -> Bool { FileManager.default.fileExists(atPath: socketPath(pid: pid, home: home)) }
+
+    /// Returns nil when this session can't be joined right now.
     init?(pid: Int32, home: URL, queue: DispatchQueue, onEvent: @escaping (ClaudeStream.Event) -> Void) {
         let path = Self.socketPath(pid: pid, home: home)
         var address = sockaddr_un()
@@ -45,10 +48,11 @@ final class SharedSession: Conversation {
 
     deinit { if !closed { source.cancel() } }
 
-    func send(prompt: String) {
+    func send(prompt: String) -> Bool {
+        guard write(["type": "user", "uuid": UUID().uuidString.lowercased(), "session_id": "", "parent_tool_use_id": NSNull(), "origin": ["kind": "human"],
+               "message": ["role": "user", "content": [["type": "text", "text": prompt]]]]) else { return false }
         stream.setWorking(true)
-        write(["type": "user", "uuid": UUID().uuidString.lowercased(), "session_id": "", "parent_tool_use_id": NSNull(), "origin": ["kind": "human"],
-               "message": ["role": "user", "content": [["type": "text", "text": prompt]]]])
+        return true
     }
 
     func answer(_ requestId: String, _ response: [String: Any]) {
@@ -82,8 +86,9 @@ final class SharedSession: Conversation {
         onEvent(.ended)
     }
 
-    private func write(_ object: [String: Any]) {
-        guard !closed, var data = try? JSONSerialization.data(withJSONObject: object) else { return }
+    @discardableResult
+    private func write(_ object: [String: Any]) -> Bool {
+        guard !closed, var data = try? JSONSerialization.data(withJSONObject: object) else { return false }
         data.append(10)
         stream.touch()
         let sent = data.withUnsafeBytes { bytes -> Bool in
@@ -96,5 +101,6 @@ final class SharedSession: Conversation {
             return true
         }
         if !sent { end() }
+        return sent
     }
 }

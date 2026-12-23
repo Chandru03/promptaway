@@ -23,6 +23,9 @@ public struct SessionInfo: Codable, Identifiable, Equatable, Sendable {
     public var startedFromPhone: Bool
     public var updatedAt: Double
     public var error: String?
+    public var closed = false            // not running, but a prompt opens the same conversation again
+    public var note: String?             // why this very session can't be prompted, in words for the person
+    public var needsReload = false       // reloading its VS Code window would connect it
 }
 
 public struct Question: Codable, Equatable, Sendable {
@@ -59,6 +62,7 @@ public struct Readiness: Codable, Equatable, Sendable {
 
 public struct Snapshot: Codable, Equatable, Sendable {
     public var macName = ""
+    public var editorConnected = false   // VS Code shares the sessions it starts
     public var readiness = Readiness()
     public var sessions: [SessionInfo] = []
     public var approvals: [Approval] = []

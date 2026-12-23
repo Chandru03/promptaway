@@ -18,6 +18,17 @@ if CommandLine.arguments.dropFirst().first == "serve" {
     withExtendedLifetime(term) { dispatchMain() }
 }
 
+// Takes the place of the app's connection to a bridge for a moment, to test that the app comes back.
+if CommandLine.arguments.dropFirst().first == "interrupt", CommandLine.arguments.count == 3 {
+    let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+    var address = sockaddr_un()
+    address.sun_family = sa_family_t(AF_UNIX)
+    withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: CommandLine.arguments[2].utf8.prefix(103)) }
+    let joined = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+    var first = UInt8(0)
+    exit(joined == 0 && read(descriptor, &first, 1) == 1 ? 0 : 1)
+}
+
 var failures = 0, total = 0
 func check(_ name: String, _ condition: @autoclosure () -> Bool) {
     total += 1
@@ -104,6 +115,29 @@ try! handle.seekToEnd(); try! handle.write(contentsOf: row.dropFirst(20))
 _ = got.wait(timeout: .now() + 3)
 check("finished line is reported once", queue.sync { seen } == ["g1-0"])
 queue.sync { follower?.close(); follower = nil }
+
+// Closed sessions
+let projects = folder.appendingPathComponent("projects"), place = folder.appendingPathComponent("My app")
+let name = String(place.path.map { $0.isASCII && ($0.isLetter || $0.isNumber) ? $0 : "-" })
+try! FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+try! FileManager.default.createDirectory(at: projects.appendingPathComponent(name), withIntermediateDirectories: true)
+func save(_ id: String, _ rows: [[String: Any]]) {
+    try! Data(rows.map { line($0) + Data([10]) }.joined()).write(to: projects.appendingPathComponent(name).appendingPathComponent(id + ".jsonl"))
+}
+func said(_ text: String, _ entry: String, _ cwd: String) -> [String: Any] { ["type": "user", "uuid": "u", "cwd": cwd, "entrypoint": entry, "message": ["content": text]] }
+let filler: [String: Any] = ["type": "assistant", "uuid": "f", "message": ["content": String(repeating: "x", count: 400_000)]]
+let ids = (1...4).map { "4B2D7C1E-0000-4000-8000-00000000000\($0)" }
+save(ids[0], [said("hello there", "claude-vscode", place.path), ["type": "ai-title", "aiTitle": "Old"], filler, ["type": "ai-title", "aiTitle": "New"]])
+save(ids[1], [said("hi", "sdk-cli", place.path)])
+save(ids[2], [said("first words", "cli", place.path)])
+save(ids[3], [said("x", "cli", "/somewhere/else")])
+var recent: [Transcript.Saved] = []
+let scanned = DispatchSemaphore(value: 0)
+Transcript.recent(in: projects) { recent = $0; scanned.signal() }
+_ = scanned.wait(timeout: .now() + 5)
+check("closed sessions have their newest title", recent.first { $0.id == ids[0] }?.title == "New")
+check("a session without a title uses its first prompt", recent.first { $0.id == ids[2] }?.title == "first words" && recent.first { $0.id == ids[2] }?.cwd == place.path)
+check("script sessions and moved folders are left out", recent.count == 2)
 
 // Listing
 let listing = #"[{"sessionId":"4B2D7C1E-0000-4000-8000-000000000001","cwd":"/a","status":"busy","pid":7},{"sessionId":"../x","cwd":"/b"},{"cwd":"/c"}]"#

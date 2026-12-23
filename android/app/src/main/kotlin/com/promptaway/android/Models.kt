@@ -10,6 +10,10 @@ enum class PromptMode(val wire: String) { Direct("direct"), Copy("copy"), Blocke
 @Immutable data class Session(
     val id: String, val title: String, val project: String, val path: String, val status: Status,
     val mode: PromptMode, val fromPhone: Boolean, val updatedAt: Double, val error: String?,
+    /** Not running on the Mac. A prompt opens the same conversation again. */
+    val closed: Boolean = false,
+    /** The Mac's explanation of why this very session can't be prompted. */
+    val note: String? = null,
 )
 @Immutable data class Choice(val label: String, val description: String?)
 @Immutable data class Question(val text: String, val choices: List<Choice>, val many: Boolean)
@@ -21,6 +25,7 @@ enum class PromptMode(val wire: String) { Direct("direct"), Copy("copy"), Blocke
 @Immutable data class MacState(
     val macName: String = "Your Mac", val readiness: Readiness = Readiness(),
     val sessions: List<Session> = emptyList(), val approvals: List<Approval> = emptyList(),
+    val editorConnected: Boolean = false,
 )
 @Immutable data class Item(val id: String, val kind: String, val text: String, val tool: String?, val toolId: String?, val failed: Boolean)
 
@@ -42,6 +47,7 @@ object Wire {
         return MacState(
             macName = json.optString("macName", "Your Mac"),
             readiness = Readiness(ready.optBoolean("awake"), ready.optBoolean("power"), ready.optBoolean("restart"), ready.optBoolean("reachable")),
+            editorConnected = json.optBoolean("editorConnected"),
             sessions = json.optJSONArray("sessions").map { s ->
                 Session(
                     id = s.getString("id"), title = s.optString("title"), project = s.optString("project"), path = s.optString("path"),
@@ -49,6 +55,7 @@ object Wire {
                     // An unknown mode from a newer Mac app must never allow a prompt we don't understand.
                     mode = PromptMode.entries.firstOrNull { it.wire == s.optString("promptMode") } ?: PromptMode.Blocked,
                     fromPhone = s.optBoolean("startedFromPhone"), updatedAt = s.optDouble("updatedAt", 0.0), error = s.text("error"),
+                    closed = s.optBoolean("closed"), note = s.text("note"),
                 )
             },
             approvals = json.optJSONArray("approvals").map { a ->

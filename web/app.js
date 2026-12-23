@@ -123,7 +123,7 @@ function banner() {
 
 /* Screens */
 function show(id) { for (const name of ['home', 'chat', 'gate']) $(name).hidden = name !== id; }
-const GROUPS = [['Needs you', ['needsYou', 'waitingAtMac'], 'needs'], ['Working', ['working'], ''], ['Ready for a prompt', ['idle'], '']];
+const GROUPS = [['Needs you', ['needsYou', 'waitingAtMac'], 'needs'], ['Working', ['working'], ''], ['Ready for a prompt', ['idle'], ''], ['Closed on your Mac', ['idle'], '', true]];
 const ago = (seconds) => {
   const gap = Date.now() / 1000 - seconds;
   if (gap < 60) return 'now';
@@ -142,8 +142,8 @@ function render() {
   if (current) return renderChat();
   show('home');
   const warnings = [!state.readiness.power && 'Running on battery', !state.readiness.awake && 'May go to sleep'].filter(Boolean);
-  const groups = GROUPS.map(([name, kinds, css]) => {
-    const rows = state.sessions.filter((s) => kinds.includes(s.status));
+  const groups = GROUPS.map(([name, kinds, css, closed]) => {
+    const rows = state.sessions.filter((s) => kinds.includes(s.status) && !!s.closed === !!closed);
     return rows.length ? el('section', { class: 'group ' + css }, el('h2', {}, name), el('div', { class: 'rows' }, rows.map((s) =>
       el('button', { class: 'row', onclick: () => open(s.id) }, el('i', { class: 'mark ' + s.status }),
         el('div', { class: 'words' }, el('strong', {}, s.title), el('span', {}, subtitle(s))), el('time', {}, ago(s.updatedAt)))))) : null;
@@ -202,9 +202,10 @@ function renderChat() {
   $('where').textContent = s ? s.path : '';
   const hint = !s ? (current === 'new' ? 'Starting on your Mac' : 'This session was closed on your Mac.')
     : s.status === 'waitingAtMac' ? 'Claude is waiting for an answer in the window where this session is open. Only your Mac can answer it.'
-    : s.promptMode === 'blocked' ? 'Claude is working in this session on your Mac. You can follow along here.'
+    : s.promptMode === 'blocked' ? s.note || 'Claude is working in this session on your Mac. You can follow along here.'
     : s.promptMode === 'copy' ? (copying.has(current) ? 'Your next prompt starts a copy. The session on your Mac stays as it is.'
-      : 'You can follow this session here. To prompt it too, connect VS Code in Promptaway on your Mac, then reload the VS Code window.') : '';
+      : s.note || 'This session isn’t connected to your phone, so you can only follow it here.')
+    : s.closed ? 'This session is closed on your Mac. Your prompt opens it again, in the same conversation.' : '';
   const locked = s?.promptMode === 'copy' && !copying.has(current);
   document.querySelector('.field').hidden = locked; $('copy').hidden = !locked;
   $('hint').textContent = hint; $('hint').hidden = !hint;

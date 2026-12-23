@@ -22,5 +22,20 @@
 - Earlier notes named the wrong VPN. It was ExpressVPN.
 - The emulator overloaded the Mac after it slept. Stop it when a test ends.
 
+## First real use
+- After pressing Connect, every session still offered a copy, because all of them had started earlier. Reloading the VS Code window fixed it. The app should make that step clearer.
+- After a reload, a session starts again only when its tab is opened, so the others were missing from the phone.
+- Chandru's worry: nobody can reload windows while the Mac is at the office. It's needed only once, but closed sessions couldn't be reached from the phone. Now they can.
+- Chandru also asked for a side panel that can be hidden on the unfolded screen. Done, tested on the emulator only.
+- Looking for closed sessions first took the Mac app to 50 MB, because every file's text was held until the end. Reading each one in its own `autoreleasepool` brought it back to about 20 MB.
+
+## "This session started before VS Code was connected"
+Chandru saw this at random. Causes found by reading the code and the running processes:
+- A dropped connection or an app restart showed the same message, and prompts were refused meanwhile. Rebuilding the app while Chandru was using it may have set this off.
+- Promptaway's own `claude`, left from before a restart, was taken for someone else's session.
+- For sessions opened before Connect the message was true, and they still need one reload.
+Also fixed on the way: a prompt just as a quiet process closed could start a second one beside it, and a failed send was reported as sent.
+A mistake of mine in the new test (it stopped an old server object and waited for the new one) looked like a hang in the app.
+
 ## Next
 See STATUS.md.

@@ -4,6 +4,7 @@ import Foundation
 public struct ManagedSession: Codable, Equatable {
     public var id: String, cwd: String, title: String
     public var createdAt: Double, updatedAt: Double
+    public var reopened: Bool?      // started on the Mac and continued by us after it was closed
 }
 
 /// Small state file, readable only by this user. Phone tokens are stored as hashes.
@@ -15,6 +16,7 @@ public final class Store {
         var receiptOrder: [String] = []
         var available = true
         var allowLocalNetwork = false
+        var running: [String: String]?           // our own Claude processes and their sessions, in case we restart
     }
 
     var state = State()

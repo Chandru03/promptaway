@@ -40,11 +40,11 @@ def call(path, body=None):
 
 class Editor:
     """Does what the VS Code extension does: starts Claude through the wrapper and talks over pipes."""
-    def __init__(self):
+    def __init__(self, *more):
         claude = shutil.which("claude")
         self.process = subprocess.Popen([BUILD + "/PromptawayBridge", claude, "--output-format", "stream-json", "--verbose", "--input-format", "stream-json",
-            "--permission-prompt-tool=stdio", "--permission-mode=default", "--include-partial-messages", "--replay-user-messages"],
-            cwd=project, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            "--permission-prompt-tool=stdio", "--permission-mode=default", "--include-partial-messages", "--replay-user-messages", *more],
+            cwd=project, env=env | {"CLAUDE_CODE_ENTRYPOINT": "claude-vscode"}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         self.rows = []
         threading.Thread(target=self.read, daemon=True).start()
         self.send({"type": "control_request", "request_id": "e-init", "request": {"subtype": "initialize", "hooks": {}}})
@@ -130,8 +130,66 @@ try:
     editor.process.stdin.close()
     ok("closing the editor closes Claude cleanly", editor.process.wait(15) == 0 and os.listdir(home + "/bridges") == [])
     print("bridge memory:", memory)
+
+    # Everyone went home and VS Code was closed. The phone carries on with the same conversation.
+    server, _ = serve()
+    live = subprocess.Popen(["curl", "-sN", "-H", f"Authorization: Bearer {token}", f"http://127.0.0.1:{PORT}/api/events"], stdout=subprocess.DEVNULL)
+    ok("a closed session is listed", bool(until(lambda: (mine() or {}).get("closed") and mine()["id"] == id, 20)))
+    ok("and can be read", "solo" in json.dumps(call(f"/api/sessions/{id}/messages")))
+    text = lambda: json.dumps(call(f"/api/sessions/{id}/messages")["items"][-1:]).lower()
+    ok("a prompt opens the same conversation", say(id, "What was the very first word I asked you to reply with? Answer with that word only.") == {"session": id})
+    ok("with its memory", bool(until(lambda: mine()["status"] == "idle" and "walnut" in text())))
+    ours = lambda: subprocess.run(["pgrep", "-P", str(server.pid), "-f", id], capture_output=True, text=True).stdout.split()
+    held = bool(ours())
+    editor = Editor("--resume", id)
+    editor.prompt("Reply with only the word: back")
+    ok("the editor can open it again", bool(until(lambda: "back" in "".join(editor.results()).lower())))
+    ok("Promptaway steps aside", held and bool(until(lambda: not ours(), 15)))
+    ok("and it's shared once more", bool(until(lambda: (mine() or {}).get("promptMode") == "direct" and not mine().get("closed"), 15)) and say(id, "Reply with only the word: again") == {"session": id}
+       and bool(until(lambda: "again" in "".join(editor.results()).lower())))
+
+    # From here on the phone must never be told it can't prompt this session, whatever happens to the connection.
+    seen, twice, watching = [], [], True
+    def watch():
+        while watching:
+            try: row = mine()
+            except Exception: row = "away"          # the server is restarting
+            if row != "away": seen.append((row or {}).get("promptMode"))
+            time.sleep(0.05)
+    def count():
+        while watching:
+            lines = subprocess.run(["pgrep", "-f", f"claude .*{id}"], capture_output=True, text=True).stdout.split()
+            real = [p for p in lines if "PromptawayBridge" not in subprocess.run(["ps", "-o", "command=", "-p", p], capture_output=True, text=True).stdout]
+            if len(real) > 1: twice.append(real)
+            time.sleep(0.1)
+    threads = [threading.Thread(target=t, daemon=True) for t in (watch, count)]
+    [t.start() for t in threads]
+    sock = f"{home}/bridges/" + os.listdir(home + "/bridges")[0]
+    cut = lambda: subprocess.run([BUILD + "/PromptawayChecks", "interrupt", sock]).returncode == 0
+    cuts = all([cut() for _ in range(5)])
+    before = len(editor.results())
+    ok("a prompt right after the connection drops still arrives", cuts and say(id, "Reply with only the word: mango") == {"session": id}
+       and bool(until(lambda: "mango" in "".join(editor.results()[before:]).lower())))
+    time.sleep(1)
+    ok("and only once", len(editor.results()) == before + 1)
+    server.kill(); server.wait(); server, _ = serve()
+    ok("a prompt right after a crash still arrives", say(id, "Reply with only the word: papaya") == {"session": id}
+       and bool(until(lambda: "papaya" in "".join(editor.results()).lower())))
+    editor.process.stdin.close(); editor.process.wait(15)
+    ok("the phone carries on when the editor closes", say(id, "Reply with only the word: guava") == {"session": id} and bool(until(lambda: mine()["status"] == "idle" and "guava" in text())))
+    for how in ("kill", "terminate"):
+        getattr(server, how)(); server.wait(); server, _ = serve()
+        word = "lychee" if how == "kill" else "cherry"
+        ok(f"and after Promptaway restarts ({how})", say(id, f"Reply with only the word: {word}") == {"session": id} and bool(until(lambda: mine()["status"] == "idle" and word in text())))
+    watching = False; [t.join() for t in threads]
+    ok("the phone could prompt it all along", len(seen) > 50 and set(seen) == {"direct"})
+    if set(seen) != {"direct"}: print("  saw:", {m: seen.count(m) for m in set(seen)})
+    ok("never two Claude processes in one conversation", not twice)
+    live.kill()
 finally:
     for process in (server, editor.process):
         if process.poll() is None: process.terminate()
+        process.wait(15)
+    shutil.rmtree(work, ignore_errors=True)
 print("All checks passed" if not failed else f"{failed} failed")
 sys.exit(bool(failed))

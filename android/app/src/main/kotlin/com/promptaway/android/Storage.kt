@@ -30,6 +30,10 @@ class Storage(context: Context) {
             if (value == null) clear() else putString("host", value.host).putInt("port", value.port).putString("token", encrypt(value.token))
         }.apply()
 
+    var listHidden: Boolean
+        get() = prefs.getBoolean("listHidden", false)
+        set(value) = prefs.edit().putBoolean("listHidden", value).apply()
+
     var unsent: List<Unsent>
         get() = runCatching {
             val array = JSONArray(prefs.getString("unsent", "[]"))
