@@ -29,6 +29,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
@@ -43,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
@@ -71,6 +73,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -183,73 +186,81 @@ private fun Keyboard(keys: Keys, modifier: Modifier) = BoxWithConstraints(modifi
     // Five full rows and a short one for the function keys, sized to whatever room the deck has.
     val rowHeight = ((maxHeight - gap * 5) / 5.6f).coerceIn(30.dp, 68.dp)
     val fnHeight = rowHeight * 0.6f
+    val narrow = unit * 1.5f < 58.dp
     Column(Modifier.fillMaxSize(), Arrangement.spacedBy(gap, Alignment.Bottom)) {
-        Row(Modifier.height(fnHeight), Arrangement.spacedBy(gap)) { MacLayout.function.forEach { KeyCap(it, keys, Modifier.width(unit * it.width + gap * (it.width - 1)).fillMaxHeight()) } }
+        Row(Modifier.height(fnHeight), Arrangement.spacedBy(gap)) { MacLayout.function.forEach { KeyCap(it, keys, narrow, Modifier.width(unit * it.width + gap * (it.width - 1)).fillMaxHeight()) } }
         MacLayout.rows.forEach { row ->
-            Row(Modifier.height(rowHeight), Arrangement.spacedBy(gap)) { row.forEach { KeyCap(it, keys, Modifier.width(unit * it.width + gap * (it.width - 1)).fillMaxHeight()) } }
+            Row(Modifier.height(rowHeight), Arrangement.spacedBy(gap)) { row.forEach { KeyCap(it, keys, narrow, Modifier.width(unit * it.width + gap * (it.width - 1)).fillMaxHeight()) } }
         }
         Row(Modifier.height(rowHeight), Arrangement.spacedBy(gap)) {
-            MacLayout.bottom.forEach { KeyCap(it, keys, Modifier.width(unit * it.width + gap * (it.width - 1)).fillMaxHeight()) }
-            KeyCap(MacLayout.left, keys, Modifier.width(unit).fillMaxHeight(0.5f).align(Alignment.Bottom))
+            MacLayout.bottom.forEach { KeyCap(it, keys, narrow, Modifier.width(unit * it.width + gap * (it.width - 1)).fillMaxHeight()) }
+            KeyCap(MacLayout.left, keys, narrow, Modifier.width(unit).fillMaxHeight(0.5f).align(Alignment.Bottom))
             Column(Modifier.width(unit).fillMaxHeight(), Arrangement.spacedBy(2.dp)) {
-                KeyCap(MacLayout.up, keys, Modifier.fillMaxWidth().weight(1f))
-                KeyCap(MacLayout.down, keys, Modifier.fillMaxWidth().weight(1f))
+                KeyCap(MacLayout.up, keys, narrow, Modifier.fillMaxWidth().weight(1f))
+                KeyCap(MacLayout.down, keys, narrow, Modifier.fillMaxWidth().weight(1f))
             }
-            KeyCap(MacLayout.right, keys, Modifier.width(unit).fillMaxHeight(0.5f).align(Alignment.Bottom))
+            KeyCap(MacLayout.right, keys, narrow, Modifier.width(unit).fillMaxHeight(0.5f).align(Alignment.Bottom))
         }
     }
 }
 
+/**
+ * One key. Pressing it changes nothing but this key's own drawing: the light is read only while drawing,
+ * so a keystroke never recomposes or re-lays-out the keyboard, and the first frame after the touch already shows it.
+ */
 @Composable
-private fun KeyCap(def: KeyDef, keys: Keys, modifier: Modifier) = BoxWithConstraints(modifier) {
-    val narrow = maxWidth < 58.dp
+private fun KeyCap(def: KeyDef, keys: Keys, narrow: Boolean, modifier: Modifier) {
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val light = remember { Animatable(0f) }
     val on = (def.mod != null && keys.isOn(def.mod)) || (def.caps && keys.caps)
-    val lockedOn = def.mod != null && def.mod in keys.locked
+    val lockedOn = (def.mod != null && def.mod in keys.locked) || (def.caps && keys.caps)
     val base = if (on) Deck.modOn else if (def.glyph != null || def.small) Deck.keyDim else Deck.key
-    val back = lerp(base, Deck.lamp, light.value)
-    val front = lerp(if (on) Deck.onMod else Deck.ink, Deck.onLamp, light.value)
-    val shape = RoundedCornerShape((8 - 3 * light.value).dp)
+    val ink = if (on) Deck.onMod else Deck.ink
+    val front = { lerp(ink, Deck.onLamp, light.value) }
     val name = when { def.glyph != null -> def.glyph.name; def.label == " " -> "space"; else -> def.label }
-    Box(Modifier.fillMaxSize().clip(shape).background(back).border(1.dp, Brush.verticalGradient(listOf(Deck.edge, Color.Transparent)), shape)
+    Box(modifier
+        .drawBehind {
+            val v = light.value
+            val corner = CornerRadius((8 - 3 * v).dp.toPx())
+            drawRoundRect(lerp(base, Deck.lamp, v), cornerRadius = corner)
+            drawRoundRect(Brush.verticalGradient(listOf(Deck.edge, Color.Transparent)), cornerRadius = corner, style = Stroke(1.dp.toPx()))
+        }
         .semantics { contentDescription = name; role = Role.Button }
         .pointerInput(def) {
             awaitEachGesture {
                 awaitFirstDown(requireUnconsumed = false)
-                scope.launch { light.snapTo(1f) }
-                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                var repeater: Job? = null
+                // The key goes out before anything is drawn, and the light starts in this very frame.
                 when {
                     def.mod != null -> keys.modDown(def.mod)
                     def.caps -> keys.toggleCaps()
-                    else -> {
-                        keys.press(def)
-                        // Held down, delete, space and the arrows repeat, as on the Mac.
-                        if (def.repeats) repeater = scope.launch { delay(420); while (isActive) { keys.press(def); delay(45) } }
-                    }
+                    else -> keys.press(def)
                 }
+                scope.launch(start = CoroutineStart.UNDISPATCHED) { light.snapTo(1f) }
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                // Held down, delete, space and the arrows repeat, as on the Mac.
+                val repeater: Job? = if (def.repeats) scope.launch { delay(380); while (isActive) { keys.press(def); delay(40) } } else null
                 waitForUpOrCancellation()
                 repeater?.cancel()
                 if (def.mod != null) keys.modUp(def.mod, System.currentTimeMillis())
-                scope.launch { light.animateTo(0f, tween(320, easing = FastOutSlowInEasing)) }
+                scope.launch { light.animateTo(0f, tween(300, easing = FastOutSlowInEasing)) }
             }
         }, Alignment.Center) {
         when {
             def.glyph != null -> GlyphIcon(def.glyph, front, 18.dp)
             def.upper != null && !def.label[0].isLetter() -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(def.upper, color = front.copy(alpha = if (keys.shifted) 1f else 0.6f), fontSize = 11.sp, lineHeight = 12.sp)
-                Text(def.label, color = front.copy(alpha = if (keys.shifted) 0.6f else 1f), fontSize = 15.sp, lineHeight = 16.sp)
+                val shifted = keys.shifted
+                BasicText(def.upper, style = TextStyle(fontSize = 11.sp, lineHeight = 12.sp, fontFamily = Sans), color = { front().copy(alpha = if (shifted) 1f else 0.6f) })
+                BasicText(def.label, style = TextStyle(fontSize = 15.sp, lineHeight = 16.sp, fontFamily = Sans), color = { front().copy(alpha = if (shifted) 0.6f else 1f) })
             }
             // On the cover screen the long names shrink rather than get cut.
-            def.small -> Text(if (narrow && def.label == "caps lock") "caps" else def.label, Modifier.align(Alignment.BottomStart).padding(if (narrow) 4.dp else 7.dp, 5.dp),
-                color = front, fontSize = if (narrow) 9.sp else 11.sp, maxLines = 1, softWrap = false)
+            def.small -> BasicText(if (narrow && def.label == "caps lock") "caps" else def.label, Modifier.align(Alignment.BottomStart).padding(if (narrow) 4.dp else 7.dp, 5.dp),
+                style = TextStyle(fontSize = if (narrow) 9.sp else 11.sp, fontFamily = Sans), maxLines = 1, softWrap = false, color = front)
             def.label == " " -> Unit
-            else -> Text(if (keys.shifted && def.label[0].isLetter()) def.label.uppercase() else def.label, color = front,
-                fontSize = if (def.mod != null) 17.sp else 18.sp, textAlign = TextAlign.Center)
+            else -> BasicText(if (keys.shifted && def.label[0].isLetter()) def.label.uppercase() else def.label,
+                style = TextStyle(fontSize = if (def.mod != null) 17.sp else 18.sp, textAlign = TextAlign.Center, fontFamily = Sans), color = front)
         }
-        if (lockedOn || (def.caps && keys.caps)) Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(5.dp).clip(CircleShape).background(Deck.lamp))
+        if (lockedOn) Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(5.dp).clip(CircleShape).background(Deck.lamp))
     }
 }
 
@@ -392,6 +403,9 @@ private fun TypeBar(send: (Input) -> Unit, onDone: () -> Unit, modifier: Modifie
 
 @Composable
 fun GlyphIcon(glyph: Glyph, color: Color, size: Dp, modifier: Modifier = Modifier) = Canvas(modifier.size(size)) { draw(glyph, color) }
+
+@Composable
+fun GlyphIcon(glyph: Glyph, color: () -> Color, size: Dp, modifier: Modifier = Modifier) = Canvas(modifier.size(size)) { draw(glyph, color()) }
 
 private fun DrawScope.draw(glyph: Glyph, color: Color) {
     val u = size.minDimension / 24f

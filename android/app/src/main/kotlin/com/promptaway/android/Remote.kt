@@ -392,6 +392,6 @@ class Keys(private val emit: (Input) -> Unit) {
                 emit(Input.key(key.code, *mods.toTypedArray()))
             }
         }
-        latched = emptySet()
+        if (latched.isNotEmpty()) latched = emptySet()      // a new value would redraw every key
     }
 }
