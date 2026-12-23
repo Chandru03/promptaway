@@ -12,7 +12,7 @@ Updated 2026-12-23. Mac app, first Android app and first iPhone app, all 0.1.0. 
 - Mac app idle with the window closed, measured before sharing was added: 19 MB, about 0.01 s of CPU in 35 s
 
 ## Not tested yet
-- Most of the iPhone app on a real iPhone. It's installed on Hariharan's, starts, and shows the camera. Pairing, the Keychain, local network permission, typing, sending a prompt and answering are untested there.
+- Most of the iPhone app on a real iPhone. It's installed on Hariharan's, starts, and shows the camera. It's paired with Hariharan's Mac. Local network permission, typing, sending a prompt and answering are untested there.
 - Sharing with Chandru's everyday VS Code. It must be switched on under Sessions.
 - The Android scanner on a real code. The camera view works, and reading a code passed as a unit test.
 - The Android app over Tailscale, half-open postures, questions and Deny on Android, and its battery use
