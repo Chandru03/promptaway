@@ -1,0 +1,521 @@
+import AppKit
+import Foundation
+import Network
+
+/// Owns all state. Everything here runs on one serial queue, so there are no locks.
+public final class Hub: @unchecked Sendable {
+    public struct MacState: Equatable, Sendable {
+        public var snapshot = Snapshot()
+        public var addresses = Addresses()
+        public var devices: [Device] = []
+        public var connectedPhones = 0
+        public var available = true
+        public var allowLocalNetwork = false
+        public var claudeFound = true
+        public var serverError: String?
+        public init() {}
+    }
+
+    /// Called on the main queue, only when something changed.
+    public var onChange: ((MacState) -> Void)?
+
+    let queue = DispatchQueue(label: "promptaway.hub", qos: .userInitiated)
+    let store: Store
+    private let cli = ClaudeCLI()
+    private let awake = AwakeKeeper()
+    private let pathMonitor = NWPathMonitor()
+    private var server: HTTPServer?
+    private let webFolder: URL
+    public let port: UInt16
+
+    private var listed: [ClaudeCLI.Listed] = []
+    private var runners: [String: Runner] = [:]
+    private var ownPids: Set<Int32> = []
+    private var approvals: [Approval] = []
+    private var approvalInputs: [String: [String: Any]] = [:]
+    private var errors: [String: String] = [:]
+    private var modified: [String: Double] = [:]
+    private var claudeFound = true, prepared = false
+    private var serverError: String?
+    private var addresses = Addresses()
+    private var restartsAutomatically = false
+
+    private var listeners: [UUID: Listener] = [:]
+    private var followers: [String: Follower] = [:]
+    private var drafts: [String: (reset: Bool, text: String)] = [:]
+    private var pairCodes: [String: Date] = [:]
+    private var pairFailures: [Date] = []
+
+    private var events: FSEventStreamRef?
+    private var ticker: DispatchSourceTimer?
+    private var listing = false, listAgain = false, lastListed = Date.distantPast, listScheduled = false
+    private var publishScheduled = false, draftScheduled = false
+    private var lastSent: MacState?
+
+    struct Listener { var device: String; var session: String?; var send: (Data) -> Void; var close: () -> Void }
+
+    public init(webFolder: URL, store: Store = Store()) {
+        self.webFolder = webFolder
+        self.store = store
+        port = ProcessInfo.processInfo.environment["PROMPTAWAY_PORT"].flatMap(UInt16.init) ?? 4587
+    }
+
+    // MARK: Lifecycle
+
+    public func start() {
+        signal(SIGPIPE, SIG_IGN)
+        queue.async { [self] in
+            addresses = .current()
+            awake.set(store.state.available)
+            // Accept phones only once Claude can be started, so an early prompt isn't refused.
+            cli.prepare { url in
+                self.queue.async { [self] in
+                    claudeFound = url != nil
+                    prepared = true
+                    if store.state.available { startServer() }
+                    watchSessions()
+                    refreshList()
+                }
+            }
+            pathMonitor.pathUpdateHandler = { [weak self] _ in self?.networkChanged() }
+            pathMonitor.start(queue: queue)
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now() + 30, repeating: 30, leeway: .seconds(5))
+            timer.setEventHandler { [weak self] in self?.tick() }
+            timer.resume()
+            ticker = timer
+            publish()
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: nil) { [weak self] _ in
+            self?.queue.async { self?.restartServer(); self?.networkChanged(); self?.refreshList() }
+        }
+    }
+
+    public func shutdown() {
+        queue.sync {
+            runners.values.forEach { $0.finish() }
+            server?.stop()
+            awake.set(false)
+            store.save()
+        }
+    }
+
+    private func tick() {
+        // Free Claude processes that have been quiet for five minutes. They resume on the next prompt.
+        for runner in runners.values where !runner.isWorking && runner.lastActive.timeIntervalSinceNow < -300 { runner.finish() }
+        if store.state.available, server?.isReady != true { restartServer() }
+        networkChanged()
+        refreshList()
+    }
+
+    private func networkChanged() {
+        addresses = .current()
+        publish()
+    }
+
+    private func startServer() {
+        let api = API(hub: self, webFolder: webFolder)
+        let server = HTTPServer(port: port, queue: queue, admit: { [weak self] local, remote in
+            guard let self else { return false }
+            return AccessPolicy.allows(local: local, remote: remote, tailscale: self.addresses.tailscale, localNetwork: self.store.state.allowLocalNetwork)
+        }, handler: { api.handle($0, $1) })
+        server.onState = { [weak self] error in self?.serverError = error; self?.publish() }
+        self.server = server
+        server.start()
+    }
+
+    private func restartServer() {
+        guard store.state.available, prepared else { return }
+        server?.stop()
+        startServer()
+    }
+
+    // MARK: Settings used by the Mac app
+
+    public func setAvailable(_ on: Bool) {
+        queue.async { [self] in
+            store.state.available = on
+            store.save()
+            awake.set(on)
+            if on { restartServer() } else {
+                listeners.values.forEach { $0.close() }
+                listeners = [:]
+                server?.stop(); server = nil; serverError = nil
+                pruneFollowers()
+            }
+            publish()
+        }
+    }
+
+    public func setAllowLocalNetwork(_ on: Bool) {
+        queue.async { [self] in
+            store.state.allowLocalNetwork = on
+            store.save()
+            restartServer()      // drops connections the new setting would refuse
+            publish()
+        }
+    }
+
+    public func setRestartsAutomatically(_ on: Bool) {
+        queue.async { [self] in restartsAutomatically = on; publish() }
+    }
+
+    public func removeDevice(_ id: String) {
+        queue.async { [self] in
+            store.state.devices.removeAll { $0.id == id }
+            store.save()
+            for (key, listener) in listeners where listener.device == id { listener.close(); listeners[key] = nil }
+            publish()
+        }
+    }
+
+    /// A pairing link works once and expires after five minutes.
+    public func makePairingCode(_ done: @escaping (String) -> Void) {
+        queue.async { [self] in
+            let code = Store.randomToken()
+            pairCodes = pairCodes.filter { $0.value > Date() }
+            pairCodes[code] = Date().addingTimeInterval(300)
+            DispatchQueue.main.async { done(code) }
+        }
+    }
+
+    // MARK: Pairing and devices (hub queue)
+
+    func pair(code: String, name: String) -> Result<String, HubError> {
+        pairFailures.removeAll { $0.timeIntervalSinceNow < -60 }
+        guard pairFailures.count < 10 else { return .failure(HubError(429, "Too many attempts. Wait a minute, then try again.")) }
+        guard let expiry = pairCodes.removeValue(forKey: code), expiry > Date() else {
+            pairFailures.append(Date())
+            return .failure(HubError(403, "This pairing link has expired. Show a new code on your Mac."))
+        }
+        let token = Store.randomToken(), now = Date().timeIntervalSince1970
+        store.state.devices.append(Device(id: UUID().uuidString, name: String(name.oneLine.prefix(40)), tokenHash: Store.hash(token), pairedAt: now, lastSeen: now))
+        store.save()
+        publish()
+        return .success(token)
+    }
+
+    func device(token: String) -> Device? {
+        let hash = Store.hash(token)
+        guard let index = store.state.devices.firstIndex(where: { $0.tokenHash == hash }) else { return nil }
+        let now = Date().timeIntervalSince1970
+        if now - store.state.devices[index].lastSeen > 60 {
+            store.state.devices[index].lastSeen = now
+            store.save()
+            publish()
+        }
+        return store.state.devices[index]
+    }
+
+    // MARK: Session list
+
+    private func watchSessions() {
+        guard events == nil else { return }
+        let folder = Transcript.root.deletingLastPathComponent().appendingPathComponent("sessions").path
+        var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil, copyDescription: nil)
+        // The folder only tells us *when* to look. The documented command tells us *what* is running.
+        guard let stream = FSEventStreamCreate(nil, { _, info, _, _, _, _ in
+            Unmanaged<Hub>.fromOpaque(info!).takeUnretainedValue().refreshList()
+        }, &context, [folder] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 1.0,
+           FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents)) else { return }
+        FSEventStreamSetDispatchQueue(stream, queue)
+        FSEventStreamStart(stream)
+        events = stream
+    }
+
+    func refreshList() {
+        if listing { listAgain = true; return }
+        // Look often while a phone is connected, rarely when nobody is watching.
+        let gap = listeners.isEmpty ? 12.0 : 2.0
+        let wait = gap - Date().timeIntervalSince(lastListed)
+        if wait > 0 {
+            guard !listScheduled else { return }
+            listScheduled = true
+            queue.asyncAfter(deadline: .now() + wait) { self.listScheduled = false; self.refreshList() }
+            return
+        }
+        listing = true
+        cli.list { rows in
+            self.queue.async { [self] in
+                listing = false
+                lastListed = Date()
+                if let rows { listed = rows; updateModified(); publish() }
+                if listAgain { listAgain = false; refreshList() }
+            }
+        }
+    }
+
+    private func updateModified() {
+        for (id, cwd) in listed.map({ ($0.id, $0.cwd) }) + store.state.sessions.map({ ($0.id, $0.cwd) }) {
+            guard let url = Transcript.locate(id: id, cwd: cwd),
+                  let date = try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date else { continue }
+            modified[id] = date.timeIntervalSince1970
+        }
+    }
+
+    /// Sessions open in an editor or terminal, not ones Promptaway runs.
+    private var elsewhere: [ClaudeCLI.Listed] { listed.filter { !ownPids.contains($0.pid) } }
+
+    private func sessions() -> [SessionInfo] {
+        let home = NSHomeDirectory()
+        func short(_ path: String) -> String { path.hasPrefix(home) ? "~" + path.dropFirst(home.count) : path }
+        let outside = elsewhere
+        let outsideIds = Set(outside.map(\.id))
+        let week = Date().timeIntervalSince1970 - 7 * 86_400
+
+        var result = store.state.sessions.filter { !outsideIds.contains($0.id) && ($0.updatedAt > week || runners[$0.id] != nil) }.suffix(20).map { session in
+            SessionInfo(id: session.id, title: session.title, project: (session.cwd as NSString).lastPathComponent, path: short(session.cwd),
+                        status: approvals.contains { $0.sessionId == session.id } ? .needsYou : runners[session.id]?.isWorking == true ? .working : .idle,
+                        promptMode: .direct, startedFromPhone: true, updatedAt: max(session.updatedAt, modified[session.id] ?? 0), error: errors[session.id])
+        }
+        result += outside.map { row in
+            let status: SessionStatus = row.waitingFor != nil || row.status == "waiting" ? .waitingAtMac : row.status == "idle" ? .idle : .working
+            return SessionInfo(id: row.id, title: row.name ?? "Untitled session", project: (row.cwd as NSString).lastPathComponent, path: short(row.cwd),
+                               status: status, promptMode: status == .idle ? .copy : .blocked, startedFromPhone: false,
+                               updatedAt: modified[row.id] ?? row.startedAt / 1000)
+        }
+        let order: [SessionStatus: Int] = [.needsYou: 0, .waitingAtMac: 1, .working: 2, .idle: 3]
+        return result.sorted { (order[$0.status]!, -$0.updatedAt) < (order[$1.status]!, -$1.updatedAt) }
+    }
+
+    func snapshot() -> Snapshot {
+        var result = Snapshot()
+        result.macName = Host.current().localizedName ?? "Mac"
+        result.readiness.awake = awake.isHeld
+        result.readiness.power = Power.isPluggedIn
+        result.readiness.restart = restartsAutomatically
+        result.readiness.reachable = store.state.available && addresses.tailscale != nil && serverError == nil
+        result.sessions = sessions()
+        result.approvals = approvals
+        return result
+    }
+
+    /// Folders a phone may start a new session in: only ones already in use with Claude.
+    private func folder(for path: String) -> String? {
+        let known = Set(listed.map(\.cwd) + store.state.sessions.map(\.cwd))
+        return known.first { $0 == path || ($0 as NSString).abbreviatingWithTildeInPath == path }
+    }
+
+    // MARK: Publishing
+
+    func publish() {
+        guard !publishScheduled else { return }
+        publishScheduled = true
+        queue.asyncAfter(deadline: .now() + 0.15) { [self] in
+            publishScheduled = false
+            var state = MacState()
+            state.snapshot = snapshot()
+            state.addresses = addresses
+            state.devices = store.state.devices
+            state.connectedPhones = Set(listeners.values.map(\.device)).count
+            state.available = store.state.available
+            state.allowLocalNetwork = store.state.allowLocalNetwork
+            state.claudeFound = claudeFound
+            state.serverError = serverError
+            guard state != lastSent else { return }
+            if state.snapshot != lastSent?.snapshot { broadcast(["type": "state", "state": Hub.object(state.snapshot)]) }
+            lastSent = state
+            DispatchQueue.main.async { self.onChange?(state) }
+        }
+    }
+
+    static func object<T: Encodable>(_ value: T) -> Any {
+        (try? JSONEncoder().encode(value)).flatMap { try? JSONSerialization.jsonObject(with: $0) } ?? NSNull()
+    }
+
+    private func broadcast(_ message: [String: Any], session: String? = nil) {
+        guard !listeners.isEmpty, let data = try? JSONSerialization.data(withJSONObject: message) else { return }
+        for listener in listeners.values where session == nil || listener.session == session { listener.send(data) }
+    }
+
+    func addListener(_ listener: Listener) -> UUID {
+        let id = UUID()
+        listeners[id] = listener
+        if let session = listener.session { follow(session) }
+        if let data = try? JSONSerialization.data(withJSONObject: ["type": "state", "state": Hub.object(snapshot())]) { listener.send(data) }
+        refreshList()
+        publish()
+        return id
+    }
+
+    func removeListener(_ id: UUID) {
+        guard listeners.removeValue(forKey: id) != nil else { return }
+        pruneFollowers()
+        publish()
+    }
+
+    private func pruneFollowers() {
+        let open = Set(listeners.values.compactMap(\.session))
+        for (id, follower) in followers where !open.contains(id) { follower.close(); followers[id] = nil }
+    }
+
+    // MARK: Conversations
+
+    private func cwd(of id: String) -> String? {
+        listed.first { $0.id == id }?.cwd ?? store.state.sessions.first { $0.id == id }?.cwd
+    }
+
+    /// Reads recent messages away from the hub queue, because files can be large.
+    func messages(_ id: String, done: @escaping (Result<[TranscriptItem], HubError>) -> Void) {
+        guard let cwd = cwd(of: id) else { return done(.failure(HubError(404, "This session is no longer on your Mac."))) }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let items = Transcript.locate(id: id, cwd: cwd).map { Transcript.tail($0) } ?? []
+            self.queue.async { done(.success(items)) }
+        }
+    }
+
+    /// Starts with the live connection, before the phone loads messages, so nothing falls in between.
+    private func follow(_ id: String) {
+        guard followers[id] == nil, let cwd = cwd(of: id) else { return }
+        let start = Transcript.locate(id: id, cwd: cwd).map { Transcript.lineEnd($0) } ?? 0
+        followers[id] = Follower(queue: queue, from: start, find: { Transcript.locate(id: id, cwd: cwd) }) { [weak self] items in
+            self?.broadcast(["type": "items", "session": id, "items": Hub.object(items)], session: id)
+        }
+    }
+
+    // MARK: Actions
+
+    func prompt(_ id: String, text: String, receipt: String) -> Result<String, HubError> {
+        if let earlier = store.state.receipts[receipt] { return .success(earlier) }
+        guard claudeFound else { return .failure(HubError(503, "Claude Code wasn't found on this Mac.")) }
+        let target: String, runner: Runner
+
+        if let outside = elsewhere.first(where: { $0.id == id }) {
+            guard outside.status == "idle", outside.waitingFor == nil else {
+                return .failure(HubError(409, "This session is still working on your Mac. Try again when it finishes."))
+            }
+            target = UUID().uuidString.lowercased()
+            guard let copy = startRunner(target, cwd: outside.cwd, start: .copy(of: id)) else { return .failure(startError) }
+            runner = copy
+            addSession(target, cwd: outside.cwd, title: outside.name ?? text)
+        } else if let known = store.state.sessions.first(where: { $0.id == id }) {
+            target = id
+            if let running = runners[id] { runner = running }
+            else {
+                // A session whose first prompt never got going has no file to resume.
+                let start: Runner.Start = Transcript.locate(id: id, cwd: known.cwd) == nil ? .new : .resume
+                guard let started = startRunner(id, cwd: known.cwd, start: start) else { return .failure(startError) }
+                runner = started
+            }
+        } else { return .failure(HubError(404, "This session is no longer on your Mac.")) }
+        deliver(text, to: runner, session: target, receipt: receipt)
+        return .success(target)
+    }
+
+    func newSession(folder path: String, text: String, receipt: String) -> Result<String, HubError> {
+        if let earlier = store.state.receipts[receipt] { return .success(earlier) }
+        guard let cwd = folder(for: path) else { return .failure(HubError(403, "Choose a project that's already open on your Mac.")) }
+        let id = UUID().uuidString.lowercased()
+        guard let runner = startRunner(id, cwd: cwd, start: .new) else { return .failure(startError) }
+        addSession(id, cwd: cwd, title: text)
+        deliver(text, to: runner, session: id, receipt: receipt)
+        return .success(id)
+    }
+
+    private var startError: HubError { HubError(503, "Claude couldn't start. Wait for another session to finish, then try again.") }
+
+    private func deliver(_ text: String, to runner: Runner, session: String, receipt: String) {
+        errors[session] = nil
+        store.remember(receipt: receipt, session: session)
+        if let index = store.state.sessions.firstIndex(where: { $0.id == session }) {
+            store.state.sessions[index].updatedAt = Date().timeIntervalSince1970
+        }
+        store.save()
+        runner.send(prompt: text)
+        publish()
+    }
+
+    private func addSession(_ id: String, cwd: String, title: String) {
+        let now = Date().timeIntervalSince1970, line = title.oneLine
+        store.state.sessions.append(ManagedSession(id: id, cwd: cwd, title: line.count > 60 ? line.prefix(60) + "…" : line, createdAt: now, updatedAt: now))
+        if store.state.sessions.count > 100 { store.state.sessions.removeFirst() }
+    }
+
+    private func startRunner(_ id: String, cwd: String, start: Runner.Start) -> Runner? {
+        if runners.count >= 6 {
+            guard let quiet = runners.values.filter({ !$0.isWorking }).min(by: { $0.lastActive < $1.lastActive }) else { return nil }
+            quiet.finish()
+            runners[quiet.sessionId] = nil
+        }
+        weak var created: Runner?
+        guard let runner = Runner(cli: cli, sessionId: id, cwd: cwd, start: start, queue: queue, onEvent: { [weak self] event in
+            self?.handle(event, session: id, runner: created)
+        }) else { return nil }
+        created = runner
+        runners[id] = runner
+        ownPids.insert(runner.pid)
+        return runner
+    }
+
+    private func handle(_ event: Runner.Event, session id: String, runner: Runner?) {
+        switch event {
+        case .working(let working):
+            if !working { dropApprovals { $0.sessionId == id }; broadcast(["type": "draft", "session": id, "reset": true, "text": ""], session: id) }
+        case .draft(let reset, let text):
+            // Send streamed text at most ten times a second.
+            var pending = drafts[id] ?? (false, "")
+            pending = reset ? (true, "") : (pending.reset, pending.text + text)
+            drafts[id] = pending
+            if !draftScheduled {
+                draftScheduled = true
+                queue.asyncAfter(deadline: .now() + 0.1) { [self] in
+                    draftScheduled = false
+                    for (id, draft) in drafts { broadcast(["type": "draft", "session": id, "reset": draft.reset, "text": draft.text], session: id) }
+                    drafts = [:]
+                }
+            }
+            return
+        case .ask(let requestId, let tool, let input):
+            let info = store.state.sessions.first { $0.id == id }
+            let key = "\(id):\(requestId)"
+            approvalInputs[key] = input
+            approvals.append(Approval(id: key, sessionId: id, sessionTitle: info?.title ?? "Session", project: ((info?.cwd ?? "") as NSString).lastPathComponent,
+                                      tool: ToolText.title(tool), summary: ToolText.summary(tool, input).clipped(300), detail: ToolText.detail(tool, input),
+                                      questions: tool == "AskUserQuestion" ? ToolText.questions(input) : nil, createdAt: Date().timeIntervalSince1970))
+        case .cancelAsk(let requestId): dropApprovals { $0.id == "\(id):\(requestId)" }
+        case .failed(let message): errors[id] = message
+        case .ended:
+            dropApprovals { $0.sessionId == id }
+            if let runner { ownPids.remove(runner.pid); listed.removeAll { $0.pid == runner.pid } }
+            if runners[id] === runner { runners[id] = nil }
+            refreshList()
+        }
+        publish()
+    }
+
+    private func dropApprovals(_ match: (Approval) -> Bool) {
+        for approval in approvals where match(approval) { approvalInputs[approval.id] = nil }
+        approvals.removeAll(where: match)
+    }
+
+    func answer(_ approvalId: String, allow: Bool, answers: [String: String]?, note: String?) -> Result<Void, HubError> {
+        guard let approval = approvals.first(where: { $0.id == approvalId }), let runner = runners[approval.sessionId],
+              var input = approvalInputs[approvalId] else {
+            return .failure(HubError(409, "This request was already answered or cancelled."))
+        }
+        if allow, let questions = approval.questions {
+            guard let answers, questions.allSatisfy({ !(answers[$0.question] ?? "").isEmpty }) else {
+                return .failure(HubError(400, "Answer every question first."))
+            }
+            input["answers"] = answers
+        }
+        let requestId = String(approvalId.dropFirst(approval.sessionId.count + 1))
+        runner.answer(requestId, allow ? ["behavior": "allow", "updatedInput": input]
+                                       : ["behavior": "deny", "message": note.flatMap { $0.isEmpty ? nil : $0 } ?? "The user denied this request."])
+        dropApprovals { $0.id == approvalId }
+        publish()
+        return .success(())
+    }
+
+    public func answerFromMac(_ approvalId: String, allow: Bool) {
+        queue.async { _ = self.answer(approvalId, allow: allow, answers: nil, note: nil) }
+    }
+
+    func stop(_ id: String) -> Result<Void, HubError> {
+        guard let runner = runners[id], runner.isWorking else { return .failure(HubError(409, "This session isn't running from Promptaway.")) }
+        // Claude waits for pending requests, so close them before interrupting.
+        for approval in approvals where approval.sessionId == id { _ = answer(approval.id, allow: false, answers: nil, note: "The user stopped this turn.") }
+        runner.interrupt()
+        return .success(())
+    }
+}

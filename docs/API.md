@@ -1,0 +1,48 @@
+# Phone API
+
+Served by the Mac at `http://<address>:4587`. The web page uses it now, and the iOS and Android apps will use the same routes. The code is in `Sources/PromptawayCore/API.swift`.
+
+## Rules
+- Send `Content-Type: application/json` with every POST.
+- Errors look like `{"error": "text to show the person"}`.
+- `401` means the phone isn't paired, or was removed.
+- Times are seconds since 1970, except `time` on messages, which is ISO 8601.
+
+## Pairing
+The Mac's QR code holds `http://<address>:4587/pair#pair=<code>`. A code works once and expires after five minutes.
+
+`POST /api/pair` with `{"code", "name", "wantsToken": true}` returns `{"ok": true, "token"}`. Native apps keep the token in the Keychain or Keystore and send `Authorization: Bearer <token>`. Browsers get a cookie instead.
+
+## Routes
+| Route | Body | Returns |
+|---|---|---|
+| `GET /api/state` | | The state object below |
+| `GET /api/events?session=<id>` | | Server-sent events. `session` is optional. |
+| `GET /api/sessions/<id>/messages` | | `{"items": [...]}`, the most recent 80 |
+| `POST /api/sessions` | `{"id", "folder", "text"}` | `{"session"}`. `folder` must be a `path` from the state. |
+| `POST /api/sessions/<id>/prompt` | `{"id", "text"}` | `{"session"}`, which is a **new id** if the prompt went to a copy |
+| `POST /api/sessions/<id>/stop` | `{}` | `{"ok": true}` |
+| `POST /api/approvals/<id>` | `{"allow", "answers"?, "note"?}` | `{"ok": true}`. `409` if already answered. |
+
+`id` in a prompt body is a random string of 8 to 64 characters made by the phone. Reuse it when retrying, and the Mac won't run the prompt twice. The Mac remembers the last 200.
+
+## State
+- `macName`
+- `readiness`: `awake`, `power`, `restart`, `reachable`
+- `sessions[]`: `id`, `title`, `project`, `path`, `status`, `promptMode`, `startedFromPhone`, `updatedAt`, `error`
+  - `status`: `needsYou`, `working`, `waitingAtMac`, `idle`
+  - `promptMode`: `direct`, `copy` (continues in a copy), `blocked` (busy on the Mac)
+- `approvals[]`: `id`, `sessionId`, `sessionTitle`, `project`, `tool`, `summary`, `detail`, `questions`, `createdAt`
+  - With `questions`, send `answers` as a map from question text to answer.
+
+## Events
+Each event is JSON with a `type`:
+- `state`: the full state, sent on connecting and after every change
+- `items`: new messages for the open session. Ignore ids you already have.
+- `draft`: live text for the open session. `reset` starts a new piece. Drop the draft when an `assistant` item arrives, and ignore more text until the next `reset`.
+- `ping`: every 15 seconds. Reconnect if nothing arrives for 35 seconds.
+
+Open the event stream first and load messages after its first event. That way nothing is missed.
+
+## Messages
+`id`, `kind` (`user`, `assistant`, `tool`, `result`, `note`), `text`, `tool`, `toolId`, `failed`, `time`. A `result` belongs to the `tool` with the same `toolId`.

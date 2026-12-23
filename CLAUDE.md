@@ -1,0 +1,52 @@
+# Promptaway
+
+Mac menu bar app that lets a paired phone use the Claude Code sessions on that Mac. Built by Chandru and Hariharan, each working with their own Claude Code. Order of work: Mac app, then iOS, then Android.
+
+## Shared context
+
+These files are the project's shared memory. They load automatically:
+
+@docs/context/STATUS.md
+@docs/context/DECISIONS.md
+@docs/context/FINDINGS.md
+
+Session notes are in `docs/context/log/`. The API that every phone app uses is in `docs/API.md`.
+
+**At the start of a session:** run `git pull --ff-only`. If it can't fast-forward, tell the person instead of forcing it. Then read any log notes newer than your last one.
+
+**Before a session ends, or after any meaningful piece of work:**
+1. Add a note at `docs/context/log/YYYY-MM-DD-<name>-<topic>.md`, one new file per session so notes never conflict. Cover what the person asked for and why, what changed, what you learned, what failed, and what's next.
+2. Update `STATUS.md` so it describes the project now. Replace old text rather than adding to it.
+3. Add new choices to `DECISIONS.md` and new facts to `FINDINGS.md`. If a decision is reversed, edit its entry and say why.
+4. Commit and push these files. Both owners have approved this for context files, so you don't need to ask. Pull and merge first if the push is refused. Never force-push.
+
+Code changes follow the person's normal instructions. Prefer a branch and a pull request, because two people work here.
+
+**Never put in this repo:** passwords, tokens, pairing links, email addresses, client names, raw session transcripts, or screenshots showing other projects. The repo is private today but may become public, and git history keeps everything. Remove or move `docs/context` and its history before that happens.
+
+## Commands
+
+- Build the app: `./scripts/build-app.sh`, result in `dist/Promptaway.app`
+- Quick checks: `swift build && .build/debug/PromptawayChecks`
+- End to end: `python3 scripts/integration.py` (spends a little of the person's Claude plan)
+- Phone page: `python3 scripts/phone_ui.py`
+- Mac screens as images: `./scripts/snapshots.sh`
+- Restart the installed copy after a build, if "Comes back by itself" is on: `launchctl kickstart -k gui/$(id -u)/com.promptaway.mac.agent`
+
+XCTest and Swift Testing need full Xcode, so checks are a plain executable for now.
+
+## Where things are
+
+- `Sources/PromptawayCore`: everything except the interface. `Hub` owns all state on one serial queue. `Runner` is one `claude` process. `Transcript` is the only place that knows the conversation file format. `API` and `HTTPServer` serve phones.
+- `Sources/Promptaway`: the SwiftUI menu bar app. Colours and motion are in `Theme.swift`.
+- `web/`: the phone page. Plain HTML, CSS and JavaScript with no build step. Colours match `Theme.swift`.
+
+## Rules that protect people
+
+- Never read or store Claude credentials, and never modify the `claude` binary.
+- Never send a prompt into a session that's open elsewhere. Continue in a copy.
+- Never read a whole conversation file. They can exceed 1 GB.
+- Every prompt carries an id, and the Mac must ignore repeats.
+- Approvals show the full request. If text is cut, say how much.
+- Only loopback, Tailscale and, when switched on, the local network may connect.
+- No timers that redraw and no polling when an event exists. Idle cost is a feature.

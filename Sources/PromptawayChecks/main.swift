@@ -1,0 +1,140 @@
+import Foundation
+@testable import PromptawayCore
+
+// `PromptawayChecks`         runs the checks.
+// `PromptawayChecks serve`   runs the server without the Mac interface, for scripts/integration.py.
+setvbuf(stdout, nil, _IOLBF, 0)
+
+if CommandLine.arguments.dropFirst().first == "serve" {
+    guard ProcessInfo.processInfo.environment["PROMPTAWAY_HOME"] != nil else { print("Set PROMPTAWAY_HOME to a test folder first."); exit(2) }
+    let hub = Hub(webFolder: URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("web"))
+    hub.start()
+    signal(SIGTERM, SIG_IGN)
+    let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+    term.setEventHandler { hub.shutdown(); exit(0) }
+    term.resume()
+    hub.makePairingCode { print("pair \($0)") }
+    hub.makePairingCode { print("pair \($0)") }
+    withExtendedLifetime(term) { dispatchMain() }
+}
+
+var failures = 0, total = 0
+func check(_ name: String, _ condition: @autoclosure () -> Bool) {
+    total += 1
+    if !condition() { failures += 1; print("FAILED  \(name)") }
+}
+func line(_ object: [String: Any]) -> Data { try! JSONSerialization.data(withJSONObject: object) }
+
+// Who may connect
+check("this Mac may connect", AccessPolicy.allows(local: "127.0.0.1", remote: "127.0.0.1", tailscale: "100.101.1.2", localNetwork: false))
+check("Tailscale may connect", AccessPolicy.allows(local: "100.101.1.2", remote: "100.90.3.4", tailscale: "100.101.1.2", localNetwork: false))
+check("Tailscale address refuses other sources", !AccessPolicy.allows(local: "100.101.1.2", remote: "192.168.1.9", tailscale: "100.101.1.2", localNetwork: true))
+check("local network is refused by default", !AccessPolicy.allows(local: "192.168.1.5", remote: "192.168.1.9", tailscale: "100.101.1.2", localNetwork: false))
+check("local network works when switched on", AccessPolicy.allows(local: "192.168.1.5", remote: "192.168.1.9", tailscale: "100.101.1.2", localNetwork: true))
+check("internet is always refused", !AccessPolicy.allows(local: "192.168.1.5", remote: "8.8.8.8", tailscale: "100.101.1.2", localNetwork: true))
+check("interface suffix is accepted", AccessPolicy.allows(local: "192.168.1.5%en0", remote: "192.168.1.9%en0", tailscale: "100.101.1.2", localNetwork: true))
+check("172.32 is not private", IPv4("172.32.0.1")?.isPrivate == false)
+check("100.128 is not Tailscale", IPv4("100.128.0.1")?.isTailscale == false)
+check("bad addresses are refused", IPv4("1.2.3") == nil && IPv4("1.2.3.999") == nil && IPv4("a.b.c.d") == nil)
+check("unknown hostnames are refused", !AccessPolicy.allows(host: "evil.example:4587") && !AccessPolicy.allows(host: ""))
+check("own hostnames are accepted", AccessPolicy.allows(host: "100.1.2.3:4587") && AccessPolicy.allows(host: "mac.tail1.ts.net"))
+
+check("another VPN's address is refused", !AccessPolicy.allows(local: "100.64.100.6", remote: "100.90.3.4", tailscale: nil, localNetwork: true))
+let nord = Addresses.pick(from: [("utun6", "100.64.100.6"), ("en0", "192.168.1.5")])
+check("another VPN isn't mistaken for Tailscale", nord.tailscale == nil && nord.local == "192.168.1.5")
+let both = Addresses.pick(from: [("utun6", "100.64.100.6"), ("utun4", "100.101.1.2"), ("utun4", "fd7a:115c:a1e0::1"), ("en0", "8.8.4.4")])
+check("Tailscale is found next to another VPN", both.tailscale == "100.101.1.2" && both.local == nil)
+
+// HTTP parsing
+func parse(_ text: String) -> Request.Parsed { Request.parse(Data(text.utf8)) }
+if case .request(let r, let used) = parse("POST /api/x?a=1 HTTP/1.1\r\nHost: h\r\nContent-Length: 2\r\n\r\n{}EXTRA") {
+    check("request parts", r.method == "POST" && r.path == "/api/x" && r.query["a"] == "1" && r.headers["host"] == "h" && r.body.count == 2)
+    check("next request is left alone", used == "POST /api/x?a=1 HTTP/1.1\r\nHost: h\r\nContent-Length: 2\r\n\r\n{}".utf8.count)
+} else { check("request parses", false) }
+if case .incomplete = parse("GET / HTTP/1.1\r\nHost:") {} else { check("partial request waits", false) }
+if case .incomplete = parse("POST / HTTP/1.1\r\nContent-Length: 9\r\n\r\nabc") {} else { check("partial body waits", false) }
+if case .invalid = parse("POST / HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n") {} else { check("huge body refused", false) }
+if case .invalid = parse("POST / HTTP/1.1\r\nContent-Length: -1\r\n\r\n") {} else { check("negative length refused", false) }
+if case .invalid = parse("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n") {} else { check("chunked refused", false) }
+if case .invalid = parse(String(repeating: "a", count: 40_000)) {} else { check("endless header refused", false) }
+
+// Conversations
+func user(_ content: Any, _ extra: [String: Any] = [:]) -> [TranscriptItem] {
+    Transcript.parse(line(["type": "user", "uuid": "u", "message": ["role": "user", "content": content]].merging(extra) { $1 }))
+}
+check("typed text", user("hello").first?.text == "hello")
+check("context blocks are removed", user("<system-reminder>x\ny</system-reminder>\n<ide_selection>z</ide_selection>hi").first?.text == "hi")
+check("ordinary tags are kept", user("use <div> here").first?.text == "use <div> here")
+check("commands are readable", user("<command-name>/review</command-name><command-args>12</command-args>").first?.text == "/review 12")
+check("background messages are hidden", user("x", ["origin": ["kind": "task-notification"]]).isEmpty && user("x", ["isMeta": true]).isEmpty)
+check("typed origin is shown", user("x", ["origin": ["kind": "human"]]).count == 1)
+check("failed tool result", user([["type": "tool_result", "tool_use_id": "t", "content": "no", "is_error": true]]).first?.failed == true)
+let tool = Transcript.parse(line(["type": "assistant", "uuid": "a", "message": ["content": [["type": "tool_use", "id": "t", "name": "Bash", "input": ["command": "ls\n-la"]]]]]))
+check("tool call", tool.first?.tool == "Bash" && tool.first?.text == "ls -la" && tool.first?.toolId == "t")
+check("unknown rows are skipped", Transcript.parse(Data(#"{"type":"future","x":1}"#.utf8)).isEmpty && Transcript.parse(Data("not json".utf8)).isEmpty)
+check("cut text says so", "abcdef".clipped(3).contains("3 more characters"))
+
+let folder = FileManager.default.temporaryDirectory.appendingPathComponent("promptaway-checks-\(UUID().uuidString)")
+try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+let file = folder.appendingPathComponent("t.jsonl")
+var data = Data()
+for n in 0..<3000 {
+    data += line(["type": "assistant", "uuid": "m\(n)", "message": ["content": [["type": "text", "text": "message \(n) é"]]]]) + Data([10])
+    if n % 500 == 0 { data += line(["type": "attachment", "x": String(repeating: "z", count: 700_000)]) + Data([10]) }
+}
+let whole = data.count
+data += Data(#"{"type":"assistant","unfin"#.utf8)
+try! data.write(to: file)
+let tail = Transcript.tail(file, limit: 700)
+check("tail is in order across chunks", tail.count == 700 && tail.first?.id == "m2300-0" && tail.last?.id == "m2999-0")
+check("following starts after the last finished line", Transcript.lineEnd(file) == UInt64(whole))
+check("tail of a missing file", Transcript.tail(folder.appendingPathComponent("none")).isEmpty)
+
+// Following a file while it grows
+let queue = DispatchQueue(label: "checks"), got = DispatchSemaphore(value: 0)
+var seen: [String] = []
+let grow = folder.appendingPathComponent("grow.jsonl")
+var follower: Follower? = queue.sync { Follower(queue: queue, from: 0, find: { FileManager.default.fileExists(atPath: grow.path) ? grow : nil }) { seen += $0.map(\.id); got.signal() } }
+let row = line(["type": "assistant", "uuid": "g1", "message": ["content": "hey"]]) + Data([10])
+try! Data(row.prefix(20)).write(to: grow)
+Thread.sleep(forTimeInterval: 1.2)
+check("half a line is not reported", queue.sync { seen.isEmpty })
+let handle = try! FileHandle(forWritingTo: grow)
+try! handle.seekToEnd(); try! handle.write(contentsOf: row.dropFirst(20))
+_ = got.wait(timeout: .now() + 3)
+check("finished line is reported once", queue.sync { seen } == ["g1-0"])
+queue.sync { follower?.close(); follower = nil }
+
+// Listing
+let listing = #"[{"sessionId":"4B2D7C1E-0000-4000-8000-000000000001","cwd":"/a","status":"busy","pid":7},{"sessionId":"../x","cwd":"/b"},{"cwd":"/c"}]"#
+check("listing keeps valid rows only", ClaudeCLI.parseList(Data(listing.utf8))?.map(\.pid) == [7])
+check("bad listing is an error, not an empty list", ClaudeCLI.parseList(Data("oops".utf8)) == nil)
+
+// Saved state
+let store = Store(folder: folder)
+for n in 0..<250 { store.remember(receipt: "r\(n)", session: "s") }
+store.save()
+let again = Store(folder: folder)
+check("receipts are kept but bounded", again.state.receipts.count == 200 && again.state.receipts["r249"] == "s" && again.state.receipts["r0"] == nil)
+let mode = try! FileManager.default.attributesOfItem(atPath: folder.appendingPathComponent("state.json").path)[.posixPermissions] as! NSNumber
+check("state is private to this user", mode.intValue == 0o600)
+check("tokens are long and unique", Store.randomToken().count >= 43 && Store.randomToken() != Store.randomToken())
+
+// Pairing
+let hub = Hub(webFolder: folder, store: Store(folder: folder.appendingPathComponent("pair")))
+var code = ""
+let made = DispatchSemaphore(value: 0)
+DispatchQueue.global().async { hub.makePairingCode { code = $0; made.signal() } }
+while made.wait(timeout: .now()) == .timedOut { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+hub.queue.sync {
+    if case .success(let token) = hub.pair(code: code, name: "Phone") {
+        check("paired phone is known", hub.device(token: token)?.name == "Phone")
+        check("token itself is not stored", hub.store.state.devices.first?.tokenHash != token)
+    } else { check("pairing works", false) }
+    if case .success = hub.pair(code: code, name: "Again") { check("code works only once", false) }
+    for _ in 0..<12 { _ = hub.pair(code: "guess", name: "x") }
+    if case .failure(let e) = hub.pair(code: "guess", name: "x") { check("guessing is slowed", e.status == 429) }
+}
+try? FileManager.default.removeItem(at: folder)
+print(failures == 0 ? "All \(total) checks passed" : "\(failures) of \(total) checks failed")
+exit(failures == 0 ? 0 : 1)
