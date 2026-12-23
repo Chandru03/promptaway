@@ -21,6 +21,8 @@ Facts that took effort to learn. Checked on 2026-12-23 with Claude Code 2.1.312 
 - Sessions opened before the setting changed aren't connected until their VS Code window is reloaded.
 - With any wrapper set, the extension switches off its tools for open tabs and terminal output.
 - Terminal sessions have no such setting. Ideas not tried: channels (research preview), or the session's documented message socket, which can't approve anything.
+- `proc_pidpath` fails while a running program's file is missing, works again once a file is back at the same path, and follows a moved folder.
+- After Promptaway restarts, its old `claude` lives on for a moment under process 1. Remember our process ids, or it looks like someone else's session.
 - Each bridge uses about 3.4 to 4.1 MB.
 
 ## Android

@@ -18,6 +18,17 @@ if CommandLine.arguments.dropFirst().first == "serve" {
     withExtendedLifetime(term) { dispatchMain() }
 }
 
+// Takes the place of the app's connection to a bridge for a moment, to test that the app comes back.
+if CommandLine.arguments.dropFirst().first == "interrupt", CommandLine.arguments.count == 3 {
+    let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+    var address = sockaddr_un()
+    address.sun_family = sa_family_t(AF_UNIX)
+    withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: CommandLine.arguments[2].utf8.prefix(103)) }
+    let joined = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+    var first = UInt8(0)
+    exit(joined == 0 && read(descriptor, &first, 1) == 1 ? 0 : 1)
+}
+
 var failures = 0, total = 0
 func check(_ name: String, _ condition: @autoclosure () -> Bool) {
     total += 1

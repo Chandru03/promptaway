@@ -12,6 +12,8 @@ enum class PromptMode(val wire: String) { Direct("direct"), Copy("copy"), Blocke
     val mode: PromptMode, val fromPhone: Boolean, val updatedAt: Double, val error: String?,
     /** Not running on the Mac. A prompt opens the same conversation again. */
     val closed: Boolean = false,
+    /** The Mac's explanation of why this very session can't be prompted. */
+    val note: String? = null,
 )
 @Immutable data class Choice(val label: String, val description: String?)
 @Immutable data class Question(val text: String, val choices: List<Choice>, val many: Boolean)
@@ -53,7 +55,7 @@ object Wire {
                     // An unknown mode from a newer Mac app must never allow a prompt we don't understand.
                     mode = PromptMode.entries.firstOrNull { it.wire == s.optString("promptMode") } ?: PromptMode.Blocked,
                     fromPhone = s.optBoolean("startedFromPhone"), updatedAt = s.optDouble("updatedAt", 0.0), error = s.text("error"),
-                    closed = s.optBoolean("closed"),
+                    closed = s.optBoolean("closed"), note = s.text("note"),
                 )
             },
             approvals = json.optJSONArray("approvals").map { a ->

@@ -202,10 +202,9 @@ function renderChat() {
   $('where').textContent = s ? s.path : '';
   const hint = !s ? (current === 'new' ? 'Starting on your Mac' : 'This session was closed on your Mac.')
     : s.status === 'waitingAtMac' ? 'Claude is waiting for an answer in the window where this session is open. Only your Mac can answer it.'
-    : s.promptMode === 'blocked' ? 'Claude is working in this session on your Mac. You can follow along here.'
+    : s.promptMode === 'blocked' ? s.note || 'Claude is working in this session on your Mac. You can follow along here.'
     : s.promptMode === 'copy' ? (copying.has(current) ? 'Your next prompt starts a copy. The session on your Mac stays as it is.'
-      : state.editorConnected ? 'This session started before VS Code was connected, so for now you can only follow it here. On your Mac, press Cmd+Shift+P in its VS Code window and choose Reload Window. You only do this once.'
-      : 'You can follow this session here. To prompt it too, open Promptaway on your Mac, choose Sessions, then Connect.')
+      : s.note || 'This session isn’t connected to your phone, so you can only follow it here.')
     : s.closed ? 'This session is closed on your Mac. Your prompt opens it again, in the same conversation.' : '';
   const locked = s?.promptMode === 'copy' && !copying.has(current);
   document.querySelector('.field').hidden = locked; $('copy').hidden = !locked;

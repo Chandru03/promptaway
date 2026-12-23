@@ -21,7 +21,9 @@ Updated 2026-12-23. Mac app and first Android app, both 0.1.0. The Android app a
 - Other people's Macs. The app isn't notarised.
 
 ## Known limits
+- **Being fixed:** in `scripts/shared_session.py`, the check "the phone could prompt it all along" fails. Around restarts, the session is missing from the list for a few seconds. It's never shown as read-only, and prompts still arrive.
 - If the phone is in the middle of a turn in a reopened session, opening it in VS Code at that moment isn't handled beyond VS Code's own warning.
+- If Promptaway's folder is moved while a session is open in VS Code, that session can't be joined until its window is reloaded. The same goes for a session started in the moment the app is being replaced.
 - Sessions in a terminal, or opened in VS Code before connecting, are read-only on the phone unless the person makes a copy.
 - While VS Code is connected, Claude Code can't read open tabs or terminal output by itself.
 - Copies, new sessions and reopened sessions use the Mac's default Claude login.
@@ -30,10 +32,14 @@ Updated 2026-12-23. Mac app and first Android app, both 0.1.0. The Android app a
 - "Allow for this session" isn't offered on the phone. Each request is allowed once.
 
 ## Next
+Chandru's requests from 2026-12-23, not started:
+- **Notifications** when Claude asks something, also with the phone locked: "This agent is waiting for your answer", or "3 questions are waiting". Tapping opens the question, and the keyboard behaves when typing.
+- **Sending while Claude works:** queue the next message and show it as queued, send again to force it through at once, a visible Stop button, and a button to move the running task to the background.
+
+Then:
 1. Use the Android app over Tailscale for a few days, with VS Code connected.
 2. iOS app on the API in `docs/API.md` (Hariharan). Prompts to a session with `promptMode` `copy` now need `"copy": true`.
 3. Sharing for terminal sessions.
-4. Push notifications for "Claude needs you".
 
 ## Open questions
 - Will this be released publicly? That decides on a relay instead of Tailscale, notarisation, and asking Anthropic in writing whether this kind of app is allowed.

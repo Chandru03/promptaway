@@ -309,12 +309,12 @@ struct EditorCard: View {
     @Environment(AppModel.self) private var model
     var body: some View {
         let status = model.state.editor
-        let waiting = model.openSessions.contains { $0.promptMode != .direct }
+        let waiting = Set(model.openSessions.filter(\.needsReload).map(\.project)).sorted()
         HStack(alignment: .center, spacing: 14) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(status == .on ? "VS Code is connected" : "Use the same sessions on your phone").font(.heading).foregroundStyle(Theme.ink)
                 Text(status == .usedByAnotherApp ? "VS Code already starts Claude Code through another program, so Promptaway can't share its sessions." :
-                     status == .on ? (waiting ? "Some sessions started before you connected. In their VS Code window, press Cmd+Shift+P and choose Reload Window. You only do this once." :
+                     status == .on ? (!waiting.isEmpty ? "Not connected yet: \(waiting.joined(separator: ", ")). In \(waiting.count == 1 ? "its VS Code window" : "their VS Code windows"), press Cmd+Shift+P and choose Reload Window. You only do this once." :
                         "Prompts, replies and approvals stay in step on both.") :
                         "Connect VS Code to keep prompts, replies and approvals in step on both. This adds one line to VS Code's settings. While it's on, Claude Code can't look at your open tabs or terminal by itself.")
                     .font(.text).foregroundStyle(Theme.soft).fixedSize(horizontal: false, vertical: true)

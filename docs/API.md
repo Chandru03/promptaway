@@ -30,8 +30,10 @@ The Mac's QR code holds `http://<address>:4587/pair#pair=<code>`. A code works o
 - `macName`
 - `editorConnected`: VS Code shares the sessions it starts
 - `readiness`: `awake`, `power`, `restart`, `reachable`
-- `sessions[]`: `id`, `title`, `project`, `path`, `status`, `promptMode`, `startedFromPhone`, `updatedAt`, `error`, `closed`
+- `sessions[]`: `id`, `title`, `project`, `path`, `status`, `promptMode`, `startedFromPhone`, `updatedAt`, `error`, `closed`, `note`, `needsReload`
   - `closed`: not running on the Mac. A prompt opens the same conversation again, with the same id.
+  - `note`: why this session can't be prompted, written for the person. Show it as it is when `promptMode` is `copy` or `blocked`, and don't guess a reason.
+  - `needsReload`: reloading its VS Code window would connect it
   - `status`: `needsYou`, `working`, `waitingAtMac`, `idle`
   - `promptMode`: `direct` (prompts go into this very session, also when VS Code has it open), `copy` (not connected: show it read-only, and continue in a copy only if the person asks), `blocked` (not connected, and busy on the Mac)
 - `approvals[]`: `id`, `sessionId`, `sessionTitle`, `project`, `tool`, `summary`, `detail`, `questions`, `createdAt`

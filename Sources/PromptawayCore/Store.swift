@@ -16,6 +16,7 @@ public final class Store {
         var receiptOrder: [String] = []
         var available = true
         var allowLocalNetwork = false
+        var running: [String: String]?           // our own Claude processes and their sessions, in case we restart
     }
 
     var state = State()
