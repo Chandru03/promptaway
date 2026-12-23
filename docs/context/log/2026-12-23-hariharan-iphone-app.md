@@ -14,9 +14,18 @@ The Android app on iOS with the same design, installed on their own iPhone and n
 - After pairing, no sessions showed. The Mac app had picked an old `claude` that can't list them, and hid the error. Fixed in `ClaudeCLI.choose`, and the Mac app now says when Claude Code is too old. This fix isn't pushed yet.
 
 - Every session then offered only a copy, because all of them were opened before Connect. The iPhone app and Mac app didn't have Chandru's newer fixes yet. Merged `android-app` into `ios-app`, and brought closed sessions, the Mac's reasons (`note`) and the hidden session list to the iPhone app.
-- `scripts/shared_session.py` on Hariharan's Mac: 36 of 37 pass. The failure is the known one in STATUS.md.
+- `scripts/shared_session.py` on Hariharan's Mac: 36 of 37 passed at first. After merging Chandru's fix to the test, all 37 pass.
+
+## Model, effort, mode and agents
+Hariharan asked for model selection, an intuitive agent list, effort and mode. All four are in the Mac app and the iPhone app.
+- Mac: `Setup.swift` is new. `ClaudeStream` asks and follows, the bridge passes on only what's needed, and `Hub` keeps the choice per session.
+- iPhone: three buttons under the prompt open sheets, also for a new session. The session list says how many agents are working.
+- A check found that a session closing in the middle of a change left the phone waiting 10 seconds. Fixed.
+- All checks pass, and so do `settings.py` (new), `shared_session.py` and `integration.py`. `phone_ui.py` and the Android tests weren't run.
+- **For Chandru:** the bridge now passes on all `task_…` messages, which your "Run in background" design needs. It doesn't allow `background_tasks` yet. The code isn't pushed yet, only these notes describe it.
 
 ## Differences from Android
+- Android doesn't have model, effort, mode and agents yet.
 - No half-open postures.
 - iOS can't tell us whether Tailscale is installed, only whether it's on, so one button opens its App Store page.
 

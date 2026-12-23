@@ -4,6 +4,10 @@ Newest first. Edit an entry if it changes, and say why.
 
 | Decision | Why |
 |---|---|
+| The phone offers only the models, efforts and modes that the session's own Claude reports | VS Code and the terminal can have different versions with different models. A list in the app would be wrong for one of them. |
+| Bypass permissions can't be chosen on the phone. The Mac app and the bridge both refuse it | A phone that can switch off every question is too much to lose with the phone. It's still shown if the Mac chose it. |
+| The bridge rebuilds each settings request from known parts, and passes on only the model and effort from Claude's settings | The full reply can hold the person's keys. |
+| "Agents" on the phone means the helpers Claude starts inside a session: working now, finished, and a list to ask one by name | Hariharan asked for an intuitive agent list. This was our reading of it. Choosing one adds `@agent-<name>` to the prompt. |
 | Google Sans everywhere, with a fixed-width font for code | Chandru asked for it. It's under the Open Font License. `scripts/make-font.py` trims it from 5 MB to 318 KB (Latin, Greek, Cyrillic, Vietnamese), and other scripts use the system font. The trimmed file is named "Promptaway Sans" inside, because Google Sans is a trademark and this is a modified version. |
 | Android may stay connected in the background, but only while Claude is working or waiting for an answer (agreed, not built) | Chandru wants a notification when Claude asks something, and low battery use. Work started at the Mac while the app is closed won't notify. |
 | A shared session stays promptable while its connection is being repaired, and prompts wait up to 10 seconds | Chandru saw sessions turn read-only at random and called it a reliability bug. Only a session that can't be joined for 10 seconds says so. |
