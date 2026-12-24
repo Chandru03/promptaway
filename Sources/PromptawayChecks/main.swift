@@ -19,6 +19,80 @@ if CommandLine.arguments.dropFirst().first == "serve" {
     withExtendedLifetime(term) { dispatchMain() }
 }
 
+// `PromptawayChecks display` gives this Mac a second, software display for a few seconds and takes a picture of it, without keeping it.
+// The screen flickers. It's what a phone gets while the lid is closed, except for the lid.
+if CommandLine.arguments.dropFirst().first == "display" {
+    let spare = SpareDisplay(), screen = ScreenShare(), before = CGMainDisplayID(), started = Date()
+    screen.preferred = { spare.id }
+    var failed = false, bytes = 0, frames = 0, width = 0, viewer: UUID?
+    func say(_ ok: Bool, _ text: String) { print("\(ok ? "ok     " : "FAILED ") \(text)  (\(String(format: "%.1f", -started.timeIntervalSinceNow))s)"); if !ok { failed = true } }
+    say(ScreenShare.allowed, "this program may record the screen")
+    say(!spare.hasOtherScreen, "there's only the built-in display")
+    spare.show { made in
+        DispatchQueue.main.async {
+            say(made, "a display is made")
+            say(CGMainDisplayID() == spare.id, "it's the main one, so windows and the pointer are on it")
+            say(!spare.hasOtherScreen, "it isn't taken for a real one")
+            viewer = screen.add(width: 1600, .init(send: { packet, _ in
+                DispatchQueue.main.async { frames += 1; bytes += packet.count; if packet.count > 17 { width = Int(packet[packet.startIndex + 13]) << 8 | Int(packet[packet.startIndex + 14]) } }
+            }))
+        }
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+        say(frames > 0 && width > 640 && bytes > 5_000, "its picture arrives: \(frames) frames, \(width) wide, \(bytes / 1000) KB")
+        if let viewer { screen.remove(viewer) }
+        spare.remove { DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            say(spare.id == nil && SpareDisplay.others(than: nil).count == 1 && CGMainDisplayID() == before, "and everything is as it was")
+            exit(failed ? 1 : 0)
+        } }
+    }
+    withExtendedLifetime((spare, screen)) { RunLoop.main.run() }
+}
+
+// `PromptawayChecks closed` checks when a closed Mac shows a screen and when it stops, with a pretend lid and lock. The screen flickers.
+if CommandLine.arguments.dropFirst().first == "closed" {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("promptaway-closed-\(getpid())")
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let hub = Hub(webFolder: folder, store: Store(folder: folder)), started = Date()
+    var locks = 0, failed = false
+    hub.away.pretendLock = { locks += 1 }
+    hub.lid.onChange = { hub.screenMayHaveMoved() }
+    hub.patience = 3
+    func say(_ ok: Bool, _ text: String) { print("\(ok ? "ok     " : "FAILED ") \(text)  (\(String(format: "%.1f", -started.timeIntervalSinceNow))s)"); if !ok { failed = true } }
+    func on<T>(_ work: () -> T) -> T { hub.queue.sync(execute: work) }
+    func ask() -> (error: String?, answered: Bool) {
+        let done = DispatchSemaphore(value: 0); var error: String?
+        on { hub.prepareScreen { error = $0?.message; done.signal() } }
+        let answered = done.wait(timeout: .now() + 12) == .success
+        return (error, answered)
+    }
+    func lid(_ closed: Bool) { on { hub.lid.pretend = closed; hub.lid.update() } }
+    var ends = 0, phone: UUID?
+    func watch() { on { phone = hub.watch { ends += 1; if let phone { hub.unwatch(phone) } } } }
+    DispatchQueue.global().async {
+        on { hub.screenMayHaveMoved() }
+        var answer = ask()
+        say(answer.answered && answer.error == nil && hub.spare.id == nil, "with the lid open, the Mac's own screen is shown")
+        watch(); lid(true)
+        say(ends == 1 && locks == 0, "closing the lid makes the phone connect again")
+        let before = Date(); answer = ask()
+        say(answer.answered && answer.error == nil && hub.spare.id != nil, "then it gets the software display")
+        say(-before.timeIntervalSinceNow > 1.5, "but only once the lid had time to lock the Mac")
+        watch(); on { hub.unwatch(phone!) }; Thread.sleep(forTimeInterval: 1.5)
+        answer = ask(); watch(); Thread.sleep(forTimeInterval: 4)
+        say(answer.error == nil && hub.spare.id != nil && locks == 0, "a short dropout changes nothing")
+        on { hub.unwatch(phone!) }; Thread.sleep(forTimeInterval: 6.5)
+        say(locks == 1 && hub.spare.id == nil, "when the phone stops looking, the Mac locks and the display goes")
+        answer = ask(); watch(); ends = 0
+        lid(false); Thread.sleep(forTimeInterval: 2.5)
+        say(answer.error == nil && locks == 2 && ends == 1 && hub.spare.id == nil, "opening the lid locks the Mac and brings its own screen back")
+        say(SpareDisplay.others(than: nil).count == 1, "and only the built-in display is left")
+        try? FileManager.default.removeItem(at: folder)
+        exit(failed ? 1 : 0)
+    }
+    withExtendedLifetime(hub) { RunLoop.main.run() }
+}
+
 // Takes the place of the app's connection to a bridge for a moment, to test that the app comes back.
 if CommandLine.arguments.dropFirst().first == "interrupt", CommandLine.arguments.count == 3 {
     let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)

@@ -310,8 +310,11 @@ final class AwayMode {
     func sleeps() { asleep = Date(); if status.on { note("the Mac goes to sleep during a trip, sure \(lid.status.sure)") } }
     func woke() { if let asleep, status.on { note("the Mac slept for \(Int(-asleep.timeIntervalSinceNow)) s during a trip") }; asleep = nil }
 
+    var pretendLock: (() -> Void)?       // for checks, so they never lock the Mac
+
     /// Staying awake also means staying unlocked, so turn the display off. macOS then locks as its settings say.
-    private func lock() {
+    func lock() {
+        if let pretend = pretendLock { return pretend() }
         guard !Hub.isScreenLocked() else { return }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")

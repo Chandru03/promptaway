@@ -8,7 +8,10 @@ final class API {
     private static let types = ["html": "text/html; charset=utf-8", "css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8",
                                 "png": "image/png", "svg": "image/svg+xml", "webmanifest": "application/manifest+json", "ttf": "font/ttf"]
 
-    init(hub: Hub, webFolder: URL) { self.hub = hub; self.webFolder = webFolder; screen.input = input }
+    init(hub: Hub, webFolder: URL) { self.hub = hub; self.webFolder = webFolder; screen.input = input
+        screen.preferred = { [weak hub] in hub?.spare.id }
+        screen.onStopped = { [weak hub] in hub?.queue.async { hub?.restartWatchers() } }
+    }
 
     func handle(_ request: Request, _ connection: HTTPConnection) {
         guard AccessPolicy.allows(host: request.headers["host"] ?? "") else { return connection.respond(403, json: ["error": "Unknown host"], keepAlive: false) }
@@ -46,14 +49,15 @@ final class API {
             key = hub.addListener(.init(device: device.id, session: quiet ? nil : request.query["session"], quiet: quiet, send: { [weak connection] in connection?.sendEvent($0) },
                                         close: { [weak connection] in connection?.close() }))
         case ("GET", "screen", 1):
-            guard !hub.hasNoScreen else {
-                return connection.respond(409, json: ["error": "Your Mac’s lid is closed, so it has no screen to show. Your sessions still work. To see the screen, someone has to open the lid."])
-            }
             guard ScreenShare.allowed else {
                 ScreenShare.ask()
                 return connection.respond(403, json: ["error": "Allow Promptaway to record your Mac’s screen. On the Mac, open System Settings, then Privacy & Security, then Screen & System Audio Recording, switch on Promptaway, and choose Quit & Reopen."])
             }
-            screenStream(connection, width: Int(request.query["width"] ?? "") ?? 1600, acks: request.query["acks"] ?? "", audio: request.query["audio"] == "1")
+            hub.prepareScreen { [self] error in
+                guard !connection.isClosed else { return }
+                if let error { return connection.respond(error.status, json: ["error": error.message]) }
+                screenStream(connection, width: Int(request.query["width"] ?? "") ?? 1600, acks: request.query["acks"] ?? "", audio: request.query["audio"] == "1")
+            }
         case ("GET", "sessions", 3) where parts[2] == "messages":
             hub.messages(parts[1]) { result in self.reply(connection, result.map { ["items": Hub.object($0)] }) }
         case ("GET", "health", 1):
@@ -101,7 +105,18 @@ final class API {
     private func screenStream(_ connection: HTTPConnection, width: Int, acks: String, audio: Bool) {
         var key: UUID?, waiting = false
         let queue = hub.queue, screen = screen
-        connection.startBinary { if let key { screen.remove(key) } }
+        let watching = hub.watch { [weak connection] in connection?.close() }
+        connection.startBinary { [weak hub] in
+            if let key { screen.remove(key) }
+            hub?.unwatch(watching)
+        }
+        if hub.spare.id != nil {
+            queue.asyncAfter(deadline: .now() + 6) { [weak connection] in
+                guard let connection, !connection.isClosed, !screen.hasPicture else { return }
+                LidKeeper.note("no picture of the screen after 6 s")
+                connection.sendBinary(Self.notice("Your Mac gives no picture with its lid closed. Your sessions still work."))
+            }
+        }
         // The phone's taps and keys come back on the same connection, one line of JSON each.
         var pending = Data(), told = false
         let input = input

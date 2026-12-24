@@ -54,6 +54,8 @@ final class LidKeeper {
     private(set) var status = LidStatus()
     private(set) var power = PowerSource.current()
     var onChange: () -> Void = {}
+    /// Set only by checks: a lid that's closed or open, on a Mac that is allowed to keep working.
+    var pretend: Bool?
 
     private let queue: DispatchQueue, folder: URL
     private let root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
@@ -110,6 +112,7 @@ final class LidKeeper {
             status.pause = nil
             release()
         }
+        if let pretend { status.closed = pretend; status.sure = pretend }
         guard before != (status, power) else { return }
         if before.0 != status { Self.note("lid \(status.closed ? "closed" : "open"), wanted \(status.wanted), holds \(status.holds), sure \(status.sure), pause \(status.pause?.rawValue ?? "none"), \(power.plugged ? "plugged in" : "on battery"), \(power.battery ?? -1)%") }
         onChange()

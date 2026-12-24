@@ -29,11 +29,13 @@ Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. 
 - **The Mac's sound** while its screen is open, as Opus. On the Fold, with a buffer that adapts to the network, its log showed no gaps in 3,500 pieces.
 - **The Mac's screen on the iPhone**, with the same keyboard, trackpad, typing, sound and unlock card as Android. On Hariharan's iPhone 14 Pro Max, over Tailscale, a made-up screen that changes everywhere ran at 60 frames a second, about 58 ms behind, and the sound played with at most 2 short gaps in 16 s. Screenshots of the phone show the picture, keyboard and trackpad. Taps, a shortcut, typing in several scripts and the trackpad, driven by the app itself, reached the Mac. Input, the password's route and sound decoding pass against the real server in `ios_checks.sh`.
 - **Away mode** (Mac and iPhone): started by hand for each trip, over when the person opens the lid and unlocks. The Mac works with its lid closed, also on battery, switches Low Power Mode on, joins the iPhone's hotspot, locks when the lid closes, and says "You can close your Mac now". Hariharan's Mac kept working with its lid really closed for 21 minutes on 2026-12-24, then a notification put it to sleep. The fix needs one approval on the Mac, given at 19:00 that day. A short trip on battery followed: the hotspot was joined in 7 s, the Mac locked, stayed awake with its lid closed for about 40 s, and could sleep again afterwards.
+- **The screen of a closed Mac** (Mac side, so for both phones): while a phone watches, the Mac gets a display made of software, and locks again 20 s after the phone leaves, or when someone opens the lid. Checked on Hariharan's Mac with the lid open and a pretend lid: the display, its picture, dropouts, locking and removing it.
 - **Mac health** (Mac and iPhone): processor, memory, temperature, the highest of each, and the programs that use the most. During a trip the phone is told when one stays high.
 - The deck was redesigned after Nimvo's photos: a keyboard plate, capital letters, bare function icons, a voice button, and a smaller keyboard on the cover screen.
 
 ## Not tested yet
 - **Away mode for longer:** a notification arriving while the lid is closed (the bug the approval fixes), more than a minute with the lid closed on battery, whether Low Power Mode really switched on, and the phone's notifications, above all with the phone locked
+- **The screen of a closed Mac with the lid really closed:** whether macOS lights the software display then, shows the lock screen on it, and takes the password
 - Android's line about the battery and lid. It has tests, but wasn't built, because Hariharan's Mac has no Java.
 - **On a real iPhone:** seeing and controlling the real Mac and hearing its sound, Face ID and saving the password, voice typing, zooming, and haptics. Hariharan's Mac still has to allow Screen & System Audio Recording and Accessibility.
 - Unlocking a real locked Mac
@@ -53,7 +55,6 @@ Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. 
 ## Known limits
 - Away mode and Mac health aren't on Android or the phone page yet. `docs/API.md` has what they need. Android only shows the battery and "Lid closed".
 - The hotspot can only be joined while the Mac is unlocked, because it's chosen in the Wi-Fi menu. If it drops during a trip, only macOS itself can join it again.
-- If the phone unlocks the Mac's screen during a trip, it stays unlocked until the trip ends.
 - Model, effort, mode, agents, skills and plan usage aren't on the phone page yet. `docs/API.md` describes what they need. Hariharan's Mac has no Java, so Android can't be built there.
 - A session that was open in VS Code before the Mac app was updated can't have these changed until its window is reloaded. The phone says so.
 - If the phone is in the middle of a turn in a reopened session, opening it in VS Code at that moment isn't handled beyond VS Code's own warning.
@@ -65,7 +66,7 @@ Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. 
 - Notifications cover only agents that were busy when the app was closed, or started by a prompt just before. Sessions the phone can't prompt don't notify. The phone page has none.
 - **iPhone notifications are weaker than Android's.** iOS 26 and later may give the app more time while Claude works, shown on the Lock Screen, and can end it at any moment. Developers report that it pauses while a locked phone sleeps. Without that time, about 30 seconds are left. Only Apple's push service is dependable, which needs a paid developer account and a server of ours.
 - After a full restart, someone must log in to the Mac. Closing the lid makes it sleep, unless away mode is on.
-- With the lid closed and no other display there's no picture, so the phone can't show or unlock the Mac's screen. Sessions work.
+- With the lid closed, the Mac's screen needs away mode and its approval. Other apps' windows may move when the display comes and goes.
 - Without the approval, any notification, or pulling out an external display, can put a closed Mac to sleep. The app says so and doesn't claim it's ready.
 - "Allow for this session" isn't offered on the phone. Each request is allowed once.
 

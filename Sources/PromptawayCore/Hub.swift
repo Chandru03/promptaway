@@ -26,7 +26,7 @@ public final class Hub: @unchecked Sendable {
     let store: Store
     private let cli = ClaudeCLI()
     private let awake = AwakeKeeper()
-    private let lid: LidKeeper
+    let lid: LidKeeper
     let away: AwayMode
     private let pathMonitor = NWPathMonitor()
     private var server: HTTPServer?
@@ -67,6 +67,11 @@ public final class Hub: @unchecked Sendable {
     private var lastSent: MacState?
     private var screenLocked = InputControl.testing || Hub.isScreenLocked()
     private var lockWatchers: [NSObjectProtocol] = []
+    /// Phones that watch the Mac's screen, and how to end each one's connection.
+    private var watchers: [UUID: () -> Void] = [:], watchTurn = 0
+    private var lidClosed: Bool?, lidMoved = Date.distantPast
+    let spare = SpareDisplay()
+    var patience = 20.0
     private var someoneLooks: Bool { listeners.values.contains { !$0.quiet } }
 
     /// A quiet one is a phone in a pocket: it hears only when an agent starts, stops or needs someone, and causes no extra work here.
@@ -94,7 +99,8 @@ public final class Hub: @unchecked Sendable {
         queue.async { [self] in
             addresses = .current()
             awake.set(store.state.available)
-            lid.onChange = { [weak self] in self?.away.lidChanged(); self?.publish() }
+            lid.onChange = { [weak self] in self?.away.lidChanged(); self?.screenMayHaveMoved(); self?.publish() }
+            lidClosed = lid.status.closed
             away.onChange = { [weak self] in self?.publish() }
             away.onSave = { [weak self] in self?.store.state.away = $0; self?.store.save() }
             away.joinsHotspot = store.state.joinsHotspot != false
@@ -529,10 +535,60 @@ public final class Hub: @unchecked Sendable {
         return known.first { $0 == path || ($0 as NSString).abbreviatingWithTildeInPath == path }
     }
 
-    /// With the lid closed and no other display, macOS has no picture to share.
-    var hasNoScreen: Bool {
-        var count: UInt32 = 0
-        return !InputControl.testing && lid.status.closed && (CGGetOnlineDisplayList(0, nil, &count) != .success || count == 0)
+    // MARK: The screen of a closed Mac
+
+    /// Makes sure there's a screen to show. With the lid closed and no other display, that's one made of software.
+    func prepareScreen(_ done: @escaping (HubError?) -> Void) {
+        guard !InputControl.testing, lid.status.closed, !spare.hasOtherScreen else { return done(nil) }
+        // Adding and removing a display makes macOS decide anew whether a closed Mac may sleep. Only away mode with its approval survives that.
+        guard lid.status.sure else {
+            return done(HubError(409, PowerPermission.isAllowed
+                ? "Your Mac’s lid is closed, so its screen is off. Start away mode to see it from here."
+                : "Your Mac’s lid is closed, so its screen is off. To see it from here, open Promptaway on your Mac once and click Allow under Away mode."))
+        }
+        watchTurn += 1
+        // A lid that just closed is still turning its display off and locking.
+        queue.asyncAfter(deadline: .now() + max(0, 3 + lidMoved.timeIntervalSinceNow)) { [self] in
+            spare.show { [weak self] works in
+                self?.queue.async {
+                    guard let self else { return }
+                    if !self.lid.status.closed { self.spare.remove(); return done(nil) }      // opened meanwhile
+                    if self.watchers.isEmpty { self.leaveSpare() }                            // in case the phone is gone already
+                    done(works ? nil : HubError(409, "Your Mac’s lid is closed, and macOS didn’t give it another screen. Your sessions still work."))
+                }
+            }
+        }
+    }
+
+    func watch(_ end: @escaping () -> Void) -> UUID { let id = UUID(); watchers[id] = end; watchTurn += 1; return id }
+    func unwatch(_ id: UUID) { if watchers.removeValue(forKey: id) != nil, watchers.isEmpty { leaveSpare() } }
+
+    /// Phones come back by themselves, and then get the screen there is now.
+    func restartWatchers() { Array(watchers.values).forEach { $0() } }
+
+    /// A phone that lost its connection for a moment finds everything as it was. After that, the Mac locks and the display goes.
+    private func leaveSpare() {
+        watchTurn += 1
+        let turn = watchTurn
+        queue.asyncAfter(deadline: .now() + patience) { [self] in
+            guard turn == watchTurn, spare.id != nil else { return }
+            if lid.status.closed { away.lock() }
+            queue.asyncAfter(deadline: .now() + 1.5) { [self] in if turn == watchTurn { removeSpare() } }
+        }
+    }
+
+    private func removeSpare() { spare.remove { [weak self] in self?.queue.async { self?.lid.update() } } }
+
+    func screenMayHaveMoved() {
+        guard lid.status.closed != lidClosed else { return }
+        lidClosed = lid.status.closed
+        lidMoved = Date()
+        if !lid.status.closed, spare.id != nil {
+            // Whoever opens the lid must not find a Mac that the phone unlocked.
+            away.lock()
+            removeSpare()
+        }
+        restartWatchers()
     }
 
     static func isScreenLocked() -> Bool {

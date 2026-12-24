@@ -86,6 +86,10 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     private var shrink: VTPixelTransferSession?, pools: [Int: CVPixelBufferPool] = [:]
     private let frames = DispatchQueue(label: "promptaway.screen", qos: .userInteractive)
     private var testTimer: DispatchSourceTimer?
+    /// The display to show if it isn't the main one, or isn't yet.
+    var preferred: () -> CGDirectDisplayID? = { nil }
+    /// macOS ended the capture, for example because the display went away.
+    var onStopped: () -> Void = {}
     /// Where tests draw the pointer.
     var input: InputControl?
 
@@ -93,6 +97,8 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     static var allowed: Bool { InputControl.testing || CGPreflightScreenCaptureAccess() }
     /// Shows macOS's own question on the Mac, once. The answer counts after Promptaway restarts.
     static func ask() { DispatchQueue.main.async { _ = CGRequestScreenCaptureAccess() } }
+
+    var hasPicture: Bool { lock.lock(); defer { lock.unlock() }; return last != nil }
 
     func add(width wanted: Int, _ viewer: Viewer) -> UUID {
         let id = UUID()
@@ -257,8 +263,17 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     private func start(width wanted: Int) {
         lock.lock(); generation += 1; let mine = generation; lock.unlock()
         if InputControl.testing { return startTest(width: wanted) }
+        find(width: wanted, mine, tries: 10)
+    }
+
+    private func find(width wanted: Int, _ mine: Int, tries: Int) {
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [self] content, error in
-            guard let display = content?.displays.first(where: { $0.displayID == CGMainDisplayID() }) ?? content?.displays.first else {
+            let preferred = preferred()
+            // A display that was just added takes a moment to be listed here.
+            if let preferred, tries > 0, content?.displays.contains(where: { $0.displayID == preferred }) != true {
+                return frames.asyncAfter(deadline: .now() + 0.2) { self.find(width: wanted, mine, tries: tries - 1) }
+            }
+            guard let display = content?.displays.first(where: { $0.displayID == preferred }) ?? content?.displays.first(where: { $0.displayID == CGMainDisplayID() }) ?? content?.displays.first else {
                 return log("Screen capture unavailable: \(error?.localizedDescription ?? "no display")")
             }
             lock.lock(); defer { lock.unlock() }
@@ -299,7 +314,8 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         log("Screen capture stopped: \(error.localizedDescription)")
-        lock.lock(); if self.stream === stream { self.stream = nil }; lock.unlock()
+        lock.lock(); let ours = self.stream === stream; if ours { self.stream = nil }; lock.unlock()
+        if ours { onStopped() }
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -314,6 +330,7 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     /// A new screen: sent now if there's room, otherwise kept until a phone confirms a frame.
     private func offer(_ buffer: CVPixelBuffer) {
         lock.lock()
+        if last == nil, preferred() != nil { LidKeeper.note("the first picture of the screen is here") }
         last = buffer
         lastOffer = Date().timeIntervalSince1970
         let room = roomLocked()

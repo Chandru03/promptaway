@@ -46,7 +46,7 @@ The Mac's QR code holds `http://<address>:4587/pair#pair=<code>`. A code works o
 - `battery`: percent. Missing on a Mac without one
 - `away`: `on`, `ready`, and `steps[]` with `id`, `state` (`doing`, `done`, `failed`, `setup`), `title`, `text`. Show the words as they are
 - `notices[]`: `id`, `kind`, `title`, `text`, `at`. Notify once per `id`, also in a quiet stream. Stay connected in the background while `away.on`
-- `lidClosed`: the lid is closed. With no other display, `/api/screen` then answers 409 with a reason to show
+- `lidClosed`: the lid is closed. `/api/screen` then shows a display made of software, which can take about 4 s to start. It answers 409 with a reason to show if away mode is off or not approved. When the lid moves, the Mac ends the connection, and the phone should connect again
 - `sessions[]`: `id`, `title`, `project`, `path`, `status`, `promptMode`, `startedFromPhone`, `updatedAt`, `error`, `closed`, `note`, `needsReload`, `agents`, `move`, `queue[]`, `canBackground`
   - `agents`: how many agents are working in it right now
   - `closed`: not running on the Mac. A prompt opens the same conversation again, with the same id.
