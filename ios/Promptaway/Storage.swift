@@ -20,6 +20,7 @@ final class Storage {
         var port: Int?
         var unsent: [Unsent] = []
         var listHidden: Bool?
+        var macSound: Bool?
     }
     private let file: URL
     private var saved: Saved { didSet { write() } }
@@ -43,10 +44,12 @@ final class Storage {
         }
         set {
             Self.keep(token: newValue?.token)
-            saved = newValue.map { Saved(host: $0.host, port: $0.port, unsent: saved.unsent, listHidden: saved.listHidden) } ?? Saved()
+            saved = newValue.map { Saved(host: $0.host, port: $0.port, unsent: saved.unsent, listHidden: saved.listHidden, macSound: saved.macSound) } ?? Saved()
         }
     }
     var listHidden: Bool { get { saved.listHidden ?? false } set { saved.listHidden = newValue } }
+    /// Play the Mac's sound while its screen is open.
+    var macSound: Bool { get { saved.macSound ?? true } set { saved.macSound = newValue } }
     var unsent: [Unsent] { get { saved.unsent } set { saved.unsent = newValue } }
 
     // The pairing token can run prompts on the Mac, so it never leaves this phone, not even in a backup.

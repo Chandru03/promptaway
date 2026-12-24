@@ -63,7 +63,11 @@ class Case:
     def waiting(self): return [p["text"].split()[-1] for p in self.row().get("queue", [])]
     def item(self, word): return next(p for p in self.row()["queue"] if p["text"].endswith(word))
     def loop(self, seconds, file): return f"Use Bash once, in the foreground, to run exactly: for i in $(seq {seconds}); do date; sleep 1; done; touch {file} . Then reply with only the word: finished"
-    def ready(self): self.id = until(lambda: self.row().get("status") == "idle" and self.row().get("id")); return self.id
+    def ready(self):
+        # A brand-new session can be listed as closed until Claude Code reports it, and its first answer can take a few seconds.
+        def here(row): return row.get("status") == "idle" and not row.get("closed") and row["id"]
+        self.id = until(lambda: here(self.row()))
+        return self.heard("walnut") and until(lambda: here(self.row()))
 WORD = "Reply with only the word: "
 
 def approve():
@@ -109,7 +113,8 @@ def queueing():
 def backgrounding():
     case = Case("back", bridge=True); case.ready()
     ok("background: not offered when idle", not case.row()["canBackground"])
-    case.say(case.loop(25, "back.txt"))
+    # Without the last sentence Claude sometimes keeps watching the command, and is then rightly busy.
+    case.say(case.loop(25, "back.txt") + ". If the command is moved to the background, don't watch it or wait for it: reply with that word at once")
     ok("background: offered once a command is running", bool(until(lambda: case.row().get("canBackground"), 20)))
     case.say(WORD + "plum"); t = time.time(); case.post("background")
     ok("background: the waiting prompt is answered while it still runs", case.heard("plum", 20) and not os.path.exists(case.folder + "/back.txt")); print(f"        after {time.time() - t:.1f}s")

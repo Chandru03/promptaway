@@ -3,18 +3,24 @@ import SwiftUI
 
 /// Made-up content, so every screen can be checked on a real phone without showing anyone's sessions. See scripts/ios_screens.sh.
 enum Demo {
+    /// The whole way: the app's own screen view, connected to a test server that shows a made-up Mac. "<address> <port> <token>", see scripts/ios_live.sh.
+    static let live: ScreenLink? = {
+        let parts = (ProcessInfo.processInfo.environment["PROMPTAWAY_LIVE"] ?? "").split(separator: " ").map(String.init)
+        return parts.count == 3 ? Int(parts[1]).map { ScreenLink(host: parts[0], port: $0, token: parts[2], width: 1600, sound: true) } : nil
+    }()
+
     /// Draws every screen to PNG files, then quits.
     @MainActor static func draw(to folder: String, in scene: UIWindowScene) async {
         let phone = CGSize(width: 430, height: 932), wide = CGSize(width: 1024, height: 768)
-        let shots: [(String, CGSize, UIUserInterfaceStyle)] = ["pair", "link", "home", "chat", "ask", "question", "move", "busy", "queue", "closed", "offline", "mode", "model", "agents", "skills", "match", "usage"].map { ($0, phone, .light) }
-            + ["home", "chat", "ask", "move", "queue", "model", "agents", "skills", "usage"].map { ($0, phone, .dark) } + ["home", "ask", "hidden"].map { ($0, wide, .light) }
+        let shots: [(String, CGSize, UIUserInterfaceStyle)] = ["pair", "link", "home", "chat", "ask", "question", "move", "busy", "queue", "closed", "offline", "mode", "model", "agents", "skills", "match", "usage", "keys", "trackpad", "more", "locked", "refused"].map { ($0, phone, .light) }
+            + ["home", "chat", "ask", "move", "queue", "model", "agents", "skills", "usage"].map { ($0, phone, .dark) } + ["home", "ask", "hidden", "keys"].map { ($0, wide, .light) } + ["keys"].map { ($0, CGSize(width: 932, height: 430), .light) }
         // All at once, with time for the offline banner, which waits two seconds.
         let windows = shots.map { screen, size, style in
             let window = UIWindow(windowScene: scene)
             window.frame = CGRect(origin: .zero, size: size)
             window.overrideUserInterfaceStyle = style
             let sheet = SetupChips.Choices(rawValue: screen)
-            let view = Group { if let sheet { SetupDemo(which: sheet, setup: setup, agents: agents) } else if screen == "usage" { ScrollView { UsageView(usage: usage, problem: nil, looking: false) {}.padding(.init(top: 28, leading: 20, bottom: 24, trailing: 20)) }.background(Theme.surface) } else { Root() } }
+            let view = Group { if let sheet { SetupDemo(which: sheet, setup: setup, agents: agents) } else if screen == "usage" { ScrollView { UsageView(usage: usage, problem: nil, looking: false) {}.padding(.init(top: 28, leading: 20, bottom: 24, trailing: 20)) }.background(Theme.surface) } else if ["keys", "trackpad", "more", "locked", "refused"].contains(screen) { MacScreen(remote: remote(screen), mode: screen == "trackpad" ? .trackpad : .keys, more: screen == "more") } else { Root() } }
             window.rootViewController = UIHostingController(rootView: view.environment(model(screen)).foregroundStyle(Theme.ink).tint(Theme.dusk))
             window.isHidden = false
             return window
@@ -22,9 +28,18 @@ enum Demo {
         try? await Task.sleep(for: .seconds(3.5))
         for ((screen, size, style), window) in zip(shots, windows) {
             let image = UIGraphicsImageRenderer(size: size).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
-            try? image.pngData()?.write(to: URL(filePath: folder).appending(path: "\(screen)\(style == .dark ? "-dark" : "")\(size == wide ? "-wide" : "").png"))
+            try? image.pngData()?.write(to: URL(filePath: folder).appending(path: "\(screen)\(style == .dark ? "-dark" : "")\(size == wide ? "-wide" : size.width > size.height ? "-sideways" : "").png"))
         }
         exit(0)
+    }
+
+    /// A made-up Mac screen, because nothing here connects.
+    @MainActor private static func remote(_ screen: String) -> Remote {
+        let remote = Remote(sound: true) { _ in }
+        if screen == "refused" { remote.problem = "Allow Promptaway to record your Mac’s screen. On the Mac, open System Settings, then Privacy & Security, then Screen & System Audio Recording, switch on Promptaway, and choose Quit & Reopen."; return remote }
+        remote.setDemo()
+        remote.layer.backgroundColor = UIColor(red: 0.35, green: 0.45, blue: 0.7, alpha: 1)
+        return remote
     }
 
     static let setup = Setup(models: [
@@ -109,6 +124,7 @@ enum Demo {
             Item(id: "7", kind: "user", text: "Yes please"),
         ]
         var state = MacState(macName: "Sam’s MacBook", readiness: Readiness(awake: true, power: true, restart: false, reachable: true), sessions: sessions)
+        state.locked = screen == "locked"
         if screen == "ask" { state.approvals = [ask] }
         if screen == "question" { state.approvals = [question] }
         let open = ["chat": "1", "ask": "1", "question": "1", "move": "4", "busy": "4", "queue": "1", "closed": "5", "hidden": "2", "skills": "3", "match": "3"][screen]

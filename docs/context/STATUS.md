@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. `android-app` now holds everything: `ios-app` was merged into it on 2026-12-24, and Android has the iPhone app's model, effort, mode, agents, skills and plan usage.
+Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. `ios-app` holds everything: all of `android-app` plus the iPhone's version of the Mac's screen, sound, controls and unlocking. Both apps now have the same features.
 
 ## Works and was tested
 - Mac app: menu bar, main window, login item, restart after a crash
@@ -27,9 +27,11 @@ Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. 
 
 - **Unlocking the Mac with a fingerprint**, like Nimvo's Face ID. The password is kept only on the phone, encrypted with a key that opens only after the fingerprint or the phone's PIN. The Mac types it only at its lock screen. Tested on the emulator against the Mac's test mode.
 - **The Mac's sound** while its screen is open, as Opus. On the Fold, with a buffer that adapts to the network, its log showed no gaps in 3,500 pieces.
+- **The Mac's screen on the iPhone**, with the same keyboard, trackpad, typing, sound and unlock card as Android. On Hariharan's iPhone 14 Pro Max, over Tailscale, a made-up test screen arrived at 50 frames a second and 6 Mbit/s with no errors. Pictures, the pointer and the keyboard were seen in a Mac build of the same app. Input, the password's route and sound decoding pass against the real server in `ios_checks.sh`.
 - The deck was redesigned after Nimvo's photos: a keyboard plate, capital letters, bare function icons, a voice button, and a smaller keyboard on the cover screen.
 
 ## Not tested yet
+- **On a real iPhone:** seeing the picture with one's own eyes, controlling the real Mac, hearing its sound, Face ID and saving the password, voice typing, zooming, and haptics. Hariharan's Mac still has to allow Screen & System Audio Recording and Accessibility.
 - Unlocking a real locked Mac
 - Controlling the real Mac from the Fold
 - **iPhone notifications** with the phone locked, how long iOS lets the app stay connected, the banner and sound themselves (Sleep Focus was on during the test), and tapping one
@@ -63,7 +65,7 @@ Chandru asked on 2026-12-24 for the Mac's screen to be as quick as possible (60 
 
 Then:
 1. Use the Android app over Tailscale for a few days, with VS Code connected.
-2. Go through the untested list on Hariharan's iPhone (Hariharan).
+2. Allow the two permissions on Hariharan's Mac, then go through the untested list on their iPhone (Hariharan).
 3. Live sharing for terminal sessions, so they needn't move.
 
 ## Open questions

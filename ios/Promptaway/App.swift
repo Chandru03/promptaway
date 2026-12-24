@@ -19,7 +19,11 @@ struct PromptawayApp: App {
 extension AppModel {
     static func launched() -> AppModel {
         #if DEBUG
-        if let screen = ProcessInfo.processInfo.environment["PROMPTAWAY_DEMO"] { return Demo.model(screen) }
+        if let screen = ProcessInfo.processInfo.environment["PROMPTAWAY_DEMO"] {
+            let model = Demo.model(screen)
+            if Demo.live != nil { model.openScreen() }
+            return model
+        }
         #endif
         return AppModel()
     }
@@ -36,7 +40,7 @@ struct Root: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             Theme.surface.ignoresSafeArea()
-            if model.pairing == nil || model.link != nil { PairScreen() } else { Panes() }
+            if model.pairing == nil || model.link != nil { PairScreen() } else if let remote = model.remote { MacScreen(remote: remote) } else { Panes() }
             Notice()
         }
         // The one connection to the Mac lives exactly as long as the app is on screen.

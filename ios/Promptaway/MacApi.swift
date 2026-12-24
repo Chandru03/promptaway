@@ -37,6 +37,10 @@ struct MacApi {
     func sendNow(_ id: String, _ prompt: String) async -> Reply { await post("/api/sessions/\(Self.safe(id))/queue/\(Self.safe(prompt))/now", [:]) }
     func unqueue(_ id: String, _ prompt: String) async -> Reply { await post("/api/sessions/\(Self.safe(id))/queue/\(Self.safe(prompt))/remove", [:]) }
     func background(_ id: String) async -> Reply { await post("/api/sessions/\(Self.safe(id))/background", [:]) }
+    /// Types the password at the Mac's lock screen. The Mac accepts it only through Tailscale.
+    func unlock(_ password: String) async -> Reply { await post("/api/unlock", ["password": password]) }
+    /// The Mac's screen, with taps and keys going back the other way.
+    func screen(width: Int, sound: Bool) -> ScreenLink { ScreenLink(host: host, port: port, token: token ?? "", width: width, sound: sound) }
     func stop(_ id: String) async -> Reply { await post("/api/sessions/\(Self.safe(id))/stop", [:]) }
     func answer(_ id: String, _ body: Wire.Object) async -> Reply { await post("/api/approvals/\(Self.safe(id))", body) }
     func change(_ id: String, _ picks: Picks) async -> Reply { await post("/api/sessions/\(Self.safe(id))/setup", picks.body) }

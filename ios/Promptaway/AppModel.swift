@@ -51,7 +51,7 @@ final class AppModel {
             MainActor.assumeIsolated { self?.rest?.cancel() }
         }
         network.start(queue: .main)
-        watch.onOpen = { [weak self] id in self?.open(id) }
+        watch.onOpen = { [weak self] id in self?.closeScreen(); self?.open(id) }
     }
 
     #if DEBUG
@@ -165,6 +165,48 @@ final class AppModel {
         setup = nil; agents = []
         loading = id != nil && id != Self.new
         openId = id
+    }
+
+    // MARK: The Mac's screen
+
+    /// Exists while the Mac's screen is open.
+    private(set) var remote: Remote?
+    func openScreen() { remote = Remote(sound: storage.macSound) { [storage] in storage.macSound = $0 } }
+    func closeScreen() { remote = nil }
+    /// Asks for about the width of this screen, so text stays sharp.
+    func screenLink(sound: Bool) -> ScreenLink? {
+        let size = UIScreen.main.nativeBounds.size
+        return api?.screen(width: min(max(Int(max(size.width, size.height)), 1280), 2560), sound: sound)
+    }
+
+    @ObservationIgnored private let vault = Vault()
+    private(set) var passwordSaved = Vault().saved
+    /// The password is only ever sent through Tailscale, which encrypts it.
+    var canUnlock: Bool { pairing.map { PairLink.isTailscale($0.host) } == true }
+
+    /// Returns what went wrong, or nothing.
+    func savePassword(_ password: String) -> String? {
+        let problem = vault.save(password)
+        passwordSaved = vault.saved
+        return problem
+    }
+    func forgetPassword() { vault.forget(); passwordSaved = false }
+
+    /// Asks for the face, then has the Mac type its password at the lock screen. Returns what went wrong, or nothing.
+    func unlockMac() async -> String? {
+        guard canUnlock else { return "Your Mac’s password is only sent through Tailscale. Pair this phone over Tailscale to unlock from here." }
+        // Mobile networks use the same addresses, so without Tailscale the password could go to a stranger.
+        guard Reach.tunnelOn else { return "Tailscale is off on this phone. Switch it on, then try again." }
+        switch await vault.open("Unlock your Mac") {
+        case .cancelled: return nil
+        case .failed(let message): passwordSaved = vault.saved; return message
+        case .done(let password):
+            switch await api?.unlock(password) {
+            case .ok: return nil
+            case .refused(_, let message): return message
+            case .offline, nil: return "Can’t reach your Mac right now."
+            }
+        }
     }
 
     // MARK: Model, effort, mode and agents
@@ -303,6 +345,8 @@ final class AppModel {
 
     func forget(_ message: String? = nil) {
         storage.pairing = nil       // also clears unsent prompts
+        closeScreen()
+        forgetPassword()
         mac = nil; online = false; unsent = []; typed = [:]
         watch.stop()
         open(nil)

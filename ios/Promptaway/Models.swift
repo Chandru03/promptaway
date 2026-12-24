@@ -35,6 +35,8 @@ struct Readiness: Equatable {
 }
 struct MacState: Equatable {
     var macName = "Your Mac", readiness = Readiness(), sessions: [Session] = [], approvals: [Approval] = []
+    /// The Mac's screen is locked.
+    var locked = false
 
     /// An agent is working, waiting for this phone, or about to start on a prompt that waits.
     var isBusy: Bool {
@@ -184,7 +186,8 @@ enum Wire {
                                     Question(text: text(q["question"]), choices: list(q["options"]).map { Choice(label: text($0["label"]), description: $0["description"] as? String) },
                                              many: flag(q["multiSelect"]))
                                 })
-            }.unique(\.id))
+            }.unique(\.id),
+            locked: flag(json["locked"]))
     }
 
     static func setup(_ json: Object) -> Setup {

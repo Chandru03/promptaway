@@ -14,6 +14,8 @@ Facts that took effort to learn. Checked on 2026-12-23 with Claude Code 2.1.312 
 - `get_usage` returns the plan's limits (`rate_limits.limits`) without a prompt. With `skip_behaviors` it takes 0.3 s. Without it, it also reads recent sessions for `behaviors`, which took about 4 s. The extension's own code calls this experimental, so recheck it after updates. `initialize` returns the `account`.
 - A mode change is announced to everyone with `system/status` and `permissionMode`. A model or effort change isn't announced.
 - `auto` is refused if the model doesn't support it. `bypassPermissions` is refused unless Claude was started with it allowed.
+- After a command moves to the background, Claude sometimes keeps watching it with `Monitor`. The turn then goes on, and waiting prompts wait too. Haiku did so in 4 of 6 test runs, and 2 of those were too slow for the test.
+- A brand-new session is probably listed as closed for a moment, until `claude agents` reports it. It fits one failed test run but wasn't seen directly.
 - Agents show up as `task_started`, `task_progress`, `task_updated` and `task_notification` with `task_type` `local_agent`. In 2.1.274 they ran in the background and the turn ended before they did.
 - `@agent-<name>` in a prompt starts that agent, also with `-p`.
 - `--resume <old> --fork-session --session-id <new>` lets us choose the copy's id.
@@ -91,6 +93,12 @@ Facts that took effort to learn. Checked on 2026-12-23 with Claude Code 2.1.312 
 - SwiftPM's `Bundle.module` doesn't suit a signed app, so the build script copies `web/` into Resources.
 
 ## iOS (checked with Xcode 27.3)
+- **Creating `AVAudioEngine` can block for about 2 s.** On the picture's queue it held up the video. It has its own queue now.
+- Touches: SwiftUI's gestures wait and follow one finger. A plain `UIView` with `isMultipleTouchEnabled` gets every finger at once, and needs `editingInteractionConfiguration = .none`, or three fingers mean undo.
+- `@Observable` allows one variable per `var` line.
+- `AVSampleBufferVideoRenderer.displayedPixelBuffer()` gave nothing in the Mac build, though the picture was on screen.
+- `scripts/ios_live.sh` shows a made-up Mac screen on a real iPhone. It takes over the phone for about 20 seconds and its screenshot shows whatever is in front, so use it only when nobody is using the phone.
+- A Mac with a still, silent screen may send nothing for a while, so the iPhone relies on TCP keepalive and not on a read timeout. Android gives up after 15 s and reconnects, which may show as a short interruption with sound off. Not checked on a phone.
 - `BGContinuedProcessingTask` (iOS 26) must be asked for while the app is still in front, so we do it when the app becomes inactive, not when it's in the background. Its id must start with the bundle id and be listed in Info.plist, where a `.*` ending is allowed. It isn't available to the Mac build that draws the screens. On iOS 27.3 it was granted at once and needed no entitlement, also with a free Apple account. It shows in the Dynamic Island with a button to stop it.
 - `devicectl device process launch --console` shows what the app prints, also in the background, and launching `com.apple.Preferences` puts our app out of sight. That tests notifications without touching the phone. Look for a Focus (the bed or moon icon) before deciding that a notification is missing.
 - In a text field that grows, the return key types a new line instead of calling `onSubmit`, so the question field watches for one. From SwiftUI's known behaviour, not yet tried on a phone.

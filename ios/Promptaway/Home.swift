@@ -83,6 +83,8 @@ private struct Header: View {
             }
             Menu {
                 Button("Plan usage") { usage = true }
+                Button("Show Mac screen") { model.openScreen() }
+                if model.passwordSaved { Button("Forget your Mac’s password") { model.forgetPassword() } }
                 // iOS shows its own question only once. After that, only its settings can change it.
                 if model.isSilent { Button("Turn on notifications") { openURL(URL(string: UIApplication.openNotificationSettingsURLString)!) } }
                 Button("Unpair this phone", role: .destructive) { leaving = true }

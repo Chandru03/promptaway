@@ -20,6 +20,9 @@
 	<!-- The Mac serves plain HTTP. Tailscale encrypts it, and PairLink refuses any address outside private networks. -->
 	<key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>
 	<key>NSCameraUsageDescription</key><string>To scan the pairing code on your Mac.</string>
+	<key>NSFaceIDUsageDescription</key><string>To read your Mac’s password from this phone’s Keychain when you unlock your Mac.</string>
+	<key>NSMicrophoneUsageDescription</key><string>To turn what you say into text for your Mac, only while you tap the microphone.</string>
+	<key>NSSpeechRecognitionUsageDescription</key><string>To turn what you say into text for your Mac.</string>
 	<key>NSLocalNetworkUsageDescription</key><string>To reach your Mac over Wi-Fi. Not needed with Tailscale.</string>
 	<key>UIAppFonts</key><array><string>google-sans.ttf</string></array>
 	<key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
