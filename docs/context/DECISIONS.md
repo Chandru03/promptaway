@@ -4,6 +4,13 @@ Newest first. Edit an entry if it changes, and say why.
 
 | Decision | Why |
 |---|---|
+| One-window mode offers only VS Code and Chrome, and the window gets the shape of the phone's picture | Chandru asked for these two and dropped the others. Text is about 3/4 of its size on the Mac, instead of about half that. It moves the person's own window, so the old frame is on disk before anything changes, and comes back on leaving, on switching, 4 s after a lost connection, and after a crash. If someone resized it meanwhile, it stays. |
+| One window is captured as the display limited to its app, cropped to the window | Menus, dropdowns and dialogs are windows of their own, and a single-window capture leaves them out. The window sits bottom right, so that menus open inward. |
+| In one-window mode a click is refused where another app's window floats on top | The phone doesn't show that window, so nobody would know what was clicked. |
+| All phones share one picture, and the newest choice of a window wins | One encoder, one stream. |
+| Window titles go to the phone only, never into the log or a file | They can name clients and pages. |
+| The live notification draws one scene per situation, not several pictures side by side | Everyone moves in step, and the scene scales as a whole, so nobody is squeezed or cut off. From five agents on it's a stadium wave, and the title has the number. |
+| Lamp yellow in the notification means "needs you" | Same rule as in the app. Stars and confetti are the exceptions. |
 | Running agents show as a standard Android Live Update: a time or "Needs you" in the status bar, and one coloured piece per agent | Chandru asked for agents "in live activity in an intuitive manner" on the Fold (One UI 9). It replaces the plain "Connected while Claude works" notification of the same service, so it costs no extra connection. The system counts the time, so nothing is redrawn. Swiped away, it stays away until the app is opened again. |
 | Little pixel bots in the live notification, one for each agent, doing what the agents do | Chandru asked for cute, thoughtful Clawd-style animations: one types, several throw a ball, one waves when it needs you, they nap, celebrate or get dizzy. `scripts/make-bots.py` draws them. The system plays them, so our app does nothing. They look like Anthropic's mascot, so **replace them or ask before a public release**. |
 | On Samsung phones we send Samsung's own live notification instead of the standard Android one | One UI ignores our views if a notification asks for both. We use only its own layout (icon, title, one row for the bots), because a full view of our own is removed from the card, and in the Now Bar One UI draws its text across it. |

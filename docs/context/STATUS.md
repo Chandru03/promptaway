@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. The branch `done-and-live` adds endings, recaps and the live notification to the Mac and Android apps. **Its code is only on Chandru's Mac so far**, not committed or pushed. `android-app` holds everything: `ios-app` was merged into it on 2026-12-24, and Android has the iPhone app's model, effort, mode, agents, skills and plan usage.
+Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. The branch `done-and-live` adds endings, recaps and the live notification to the Mac and Android apps. **Its code is only on Chandru's Mac so far**: committed there on the branch `live-polish`, together with one-window mode and the new bots, and not pushed. `android-app` holds everything: `ios-app` was merged into it on 2026-12-24, and Android has the iPhone app's model, effort, mode, agents, skills and plan usage.
 
 ## Works and was tested
 - Mac app: menu bar, main window, login item, restart after a crash
@@ -31,7 +31,13 @@ Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. 
 - **The Mac's sound** while its screen is open, as Opus. On the Fold, with a buffer that adapts to the network, its log showed no gaps in 3,500 pieces.
 - The deck was redesigned after Nimvo's photos: a keyboard plate, capital letters, bare function icons, a voice button, and a smaller keyboard on the cover screen.
 
+## Built, not installed anywhere yet
+- **One window instead of the whole screen** (Mac and Android): VS Code or Chrome, with a list when there are several windows. Tested on the emulator with made-up windows only.
+- **New bots in the live notification**: one scene for each number of agents and each situation. Seen in frames that copy One UI's sizes.
+
 ## Not tested yet
+- One-window mode with real VS Code and Chrome windows: the list, resizing and putting back, menus, taps, other desktops, full screen, external displays
+- The new bots on the Fold: Now Bar, chip, card, locked panel, inner screen and light theme. Whether Gemini's look is gone from the Now Bar with "Live notifications for all apps" on.
 - The bell and the recap on the Fold. For the live notification: the final version with real sessions, the notification panel on a locked phone (names must not show), the change between locked and unlocked, the inner screen, the always-on display, the battery it uses, and the phone without Gemini's flag
 - Unlocking a real locked Mac
 - Controlling the real Mac from the Fold

@@ -45,6 +45,11 @@ Facts that took effort to learn. Checked on 2026-12-23 with Claude Code 2.1.312 
 - Each bridge uses about 3.4 to 4.1 MB.
 
 ## Android
+- One UI puts the same view into the Now Bar (at most 125 px high), the card, and a collapsed card (about 80 px). An image with `adjustViewBounds` and free size fits all three. It uses our app's colours, so it needs `values-night`.
+- A `Chronometer` with the format `"\u200B %s"` and one line hides itself when there's no room.
+- `hasPromotableCharacteristics()` says, also on a Samsung phone, whether Android would accept the standard Live Update.
+- Media and other cards can cover ours in the Now Bar.
+- Folding recreates the activity, so state that must last belongs in `AppModel`.
 - A notification becomes a Live Update (Android 16 and later) with the `POST_PROMOTED_NOTIFICATIONS` permission, `EXTRA_REQUEST_PROMOTED_ONGOING`, a title, ongoing, not colorized, a channel above the lowest importance, and the standard, BigText, Call, Progress or Metric style. `dumpsys notification` then shows `PROMOTED_ONGOING`. Tested on an Android 17 emulator with a foreground service's notification on a low-importance channel.
 - Without `setShortCriticalText`, the status bar shows the running time. "Needs you" fits. `ProgressStyle` shows two lines of text and cuts the rest.
 - **Samsung's live notifications** (read from One UI 9 on the Fold and tried there, 2026-12-24). All extras start with `android.ongoingActivityNoti.`:
@@ -68,6 +73,10 @@ Facts that took effort to learn. Checked on 2026-12-23 with Claude Code 2.1.312 
 - Some Wi-Fi networks stop devices reaching each other. Tailscale still works there, for the app and for `adb connect`.
 
 ## The Mac's screen
+- While the Mac is locked, macOS stops sending pictures of app windows after about 1 s. Ask again when it's unlocked.
+- Changing a running stream's filter or crop takes about 25 to 90 ms, and listing all windows about 3 ms.
+- A process can capture its own windows without permission, but Accessibility on itself returns only the app, so resizing can't be tested on a window of the test's own.
+- One window against the whole screen, on a pretend 3.3 Mbit/s link with made-up windows, two runs each: 48 and 53.5 against 49 and 31 frames a second (median), longest stop 0.18 against 0.27 s. Smoothness gains a little. Sharpness is the real gain: text about twice as large, with about 42% fewer pixels (calculated).
 - ScreenCaptureKit sends frames only when the screen changes, at most as often as the display refreshes. A MacBook Air's display is 60 Hz, so 120 fps would need a ProMotion Mac.
 - Tailscale used a relay (DERP, Amsterdam, about 65 ms there and back) between the Fold and the Mac on the same office Wi-Fi, which looked like it kept devices apart. The Mac's own network allowed UDP with simple mapping, so elsewhere a direct connection is likely.
 - On 2026-12-24 the Fold and the Mac were again on the office Wi-Fi through the Amsterdam relay, with 65 to 147 ms round trips. The picture froze for 2 to 6 s at a time. We blamed the relay at first, wrongly: see the next entry. Mobile data on the phone gave a direct path before, though it can fall back to a relay too.
