@@ -47,6 +47,12 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     private var last: CVPixelBuffer?          // a still screen sends no new frames, so a new viewer gets this one
     private var forceKey = true
     private var width = 0, height = 0, generation = 0
+    /// The size the phone asked for, and the share of it sent now. On a slow link a smaller picture keeps it moving:
+    /// opening an app changes most of the screen, and at full size that can take seconds through a Tailscale relay.
+    private var full = (w: 0, h: 0), scale = 1.0, lastScale = 0.0
+    /// Going back up is a test of the link. If it fails, the next try waits twice as long.
+    private var upWait = 30.0, wentUp = 0.0
+    private var config: SCStreamConfiguration?
     private let frames = DispatchQueue(label: "promptaway.screen", qos: .userInteractive)
     private var testTimer: DispatchSourceTimer?
     /// Where tests draw the pointer.
@@ -124,6 +130,12 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
             if queued > max(0.05, flight.shortest * 0.75), now - lastCut > max(0.2, flight.shortest * 2) {
                 lastCut = now
                 summary.cuts += 1
+                // A larger picture that slowed things down at once: back down, and wait longer before the next try.
+                if wentUp > 0, now - wentUp < 5 {
+                    wentUp = 0
+                    upWait = min(upWait * 2, 300)
+                    resize(to: scale > 0.75 ? 0.7 : 0.5, now)
+                }
                 // Straight down to what got through, if that's lower, rather than in steps while the queue grows.
                 // A still screen delivers little anyway, so one cut never goes below a third.
                 bitRate = max(Self.lowest, bitRate * 0.35, min(bitRate * 0.7, (flight.delivered(now) ?? bitRate) * 0.8))
@@ -202,6 +214,7 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
             do { try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: sound) } catch { log("Sound capture failed: \(error)") }
             guard let session = makeSession(width: w, height: h) else { return log("Video encoder unavailable") }
             self.stream = stream; self.session = session; width = w; height = h; forceKey = true
+            self.config = config; full = (w, h); scale = 1
             stream.startCapture { error in if let error { log("Screen capture didn't start: \(error.localizedDescription)") } }
         }
     }
@@ -210,7 +223,7 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         lock.lock()
         generation += 1
         let stream = stream, session = session
-        self.stream = nil; self.session = nil; last = nil
+        self.stream = nil; self.session = nil; last = nil; config = nil
         testTimer?.cancel(); testTimer = nil
         lock.unlock()
         stream?.stopCapture { _ in }
@@ -249,9 +262,14 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         lock.lock(); defer { lock.unlock() }
         guard let session = makeSession(width: w, height: h) else { return }
         self.session = session; width = w; height = h; forceKey = true
+        full = (w, h); scale = 1
         let timer = DispatchSource.makeTimerSource(queue: frames)
         timer.schedule(deadline: .now(), repeating: ProcessInfo.processInfo.environment["PROMPTAWAY_SCREEN_TEST"] == "busy" ? 1.0 / 60 : 0.1)
-        timer.setEventHandler { [weak self] in self?.drawTest(w, h) }
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            self.lock.lock(); let size = self.sized(self.scale); self.lock.unlock()
+            self.drawTest(size.w, size.h)
+        }
         timer.resume()
         testTimer = timer
     }
@@ -267,7 +285,9 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
             for x in stride(from: 0, to: w, by: w / 12) { context.stroke(CGRect(x: x, y: 0, width: 1, height: h)) }
             for y in stride(from: 0, to: h, by: h / 8) { context.stroke(CGRect(x: 0, y: y, width: w, height: 1)) }
             // PROMPTAWAY_SCREEN_TEST=busy: a screen that changes everywhere, like a video playing, so tests can fill a slow link.
-            if ProcessInfo.processInfo.environment["PROMPTAWAY_SCREEN_TEST"] == "busy" {
+            // PROMPTAWAY_SCREEN_BURSTS=1: only for 2 seconds in every 12, like opening an app now and then.
+            let bursts = ProcessInfo.processInfo.environment["PROMPTAWAY_SCREEN_BURSTS"] == "1"
+            if ProcessInfo.processInfo.environment["PROMPTAWAY_SCREEN_TEST"] == "busy", !bursts || Int(Date().timeIntervalSince1970) % 12 < 2 {
                 for _ in 0..<400 {
                     context.setFillColor(CGColor(red: .random(in: 0...1), green: .random(in: 0...1), blue: .random(in: 0...1), alpha: 1))
                     context.fill(CGRect(x: .random(in: 0..<w), y: .random(in: 0..<h), width: 6 + .random(in: 0..<40), height: 6 + .random(in: 0..<40)))
@@ -304,8 +324,21 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         return session
     }
 
+    /// The picture at [share] of the size asked for, never narrower than 960, which keeps text readable.
+    private func sized(_ share: Double) -> (w: Int, h: Int) {
+        guard full.w > 0 else { return full }
+        let w = min(full.w, max(960, Int(Double(full.w) * share))) & ~1
+        return (w, Int((Double(w) * Double(full.h) / Double(full.w)).rounded()) & ~1)
+    }
+
     private func encode(_ buffer: CVPixelBuffer) {
         lock.lock()
+        // The capture size changed: a new encoder for it, starting with a key frame, which the phone takes as a new size.
+        let bw = CVPixelBufferGetWidth(buffer), bh = CVPixelBufferGetHeight(buffer)
+        if let old = session, bw != width || bh != height, let new = makeSession(width: bw, height: bh) {
+            frames.async { VTCompressionSessionCompleteFrames(old, untilPresentationTimeStamp: .invalid); VTCompressionSessionInvalidate(old) }
+            session = new; width = bw; height = bh; forceKey = true
+        }
         let session = session, key = forceKey, w = width, h = height
         if session != nil { forceKey = false }
         let now = Date().timeIntervalSince1970
@@ -342,16 +375,31 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
                 let next = now - lastCut > 3 ? bitRate * 1.15 : bitRate
                 bitRate = min(max(next, Self.lowest), Self.highest)
                 if let session { VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: bitRate)) }
+                // A smaller picture when the link carries little, and back to full size once it has been roomy for a while.
+                if wentUp > 0, now - wentUp > 20 { wentUp = 0; upWait = 30 }      // the larger picture held up
+                if now - lastScale > 3 {
+                    if bitRate < 3_000_000, scale > 0.5 { resize(to: scale > 0.75 ? 0.7 : 0.5, now) }
+                    else if bitRate >= 9_000_000, scale < 1, now - lastCut > upWait, now - lastScale > 15 { resize(to: scale < 0.6 ? 0.7 : 1, now); wentUp = now }
+                }
             }
             second = (now, 0, 0)
         }
         if now - summary.start >= 10 {
             if summary.start > 0 {
                 let trip = flights.values.map { " round trip shortest \(Int($0.shortest * 1000)) ms, last \(Int($0.lastTrip * 1000)) ms," }.first ?? ""
-                log("Screen: \(summary.frames / 10) frames a second,\(trip) \(summary.held) waited, \(summary.cuts) cuts, \(String(format: "%.1f", bitRate / 1e6)) Mbit/s")
+                log("Screen: \(summary.frames / 10) frames a second,\(trip) \(summary.held) waited, \(summary.cuts) cuts, \(String(format: "%.1f", bitRate / 1e6)) Mbit/s, \(width)x\(height)")
             }
             summary = (now, 0, 0, 0)
         }
+    }
+
+    /// Call with the lock held. ScreenCaptureKit then delivers the new size, and `encode` follows it.
+    private func resize(to share: Double, _ now: Double) {
+        scale = share; lastScale = now
+        let size = sized(share)
+        guard let stream, let config, config.width != size.w else { return }
+        config.width = size.w; config.height = size.h
+        stream.updateConfiguration(config) { error in if let error { log("Screen size didn't change: \(error.localizedDescription)") } }
     }
 
     /// The encoder writes NAL units with length prefixes. Decoders on phones want start codes, and the parameter sets in band.

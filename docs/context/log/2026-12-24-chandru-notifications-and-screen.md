@@ -51,3 +51,9 @@ See STATUS.md.
 - Found while testing: the test screen skipped pacing entirely, so earlier pacing tests proved nothing. It now goes through the same path, and `PROMPTAWAY_SCREEN_TEST=busy` draws noise at 60 fps.
 - A pretend relay in the scratchpad (limited reading, confirmations 65 ms late) measured, with a noise screen: 2 Mbit/s about 10 fps at 20 ms, recovering within 2 s after a 2 s stop; 8 Mbit/s about 20 fps at 50 ms; 48 Mbit/s 60 fps at 6 ms and 24 Mbit/s.
 - Next: confirm on the Fold, and try for a direct Tailscale path in the office.
+
+## A smaller picture on a slow link
+- Chandru: "the video is lagging so much when I open an app", while the Mac itself is fast. The Fold's log: 60 fps on a calm screen, holes of 4 to 5 s at 2 to 7 fps when apps opened, and a typical 1.1 Mbit/s through the Amsterdam relay. Sound had no gaps.
+- `ScreenShare` now changes the capture size with `updateConfiguration` when the bit rate stays under 3 Mbit/s, and `encode` starts a new encoder and a key frame when the size changes. The phone already handled a new size. Taps are fractions of the screen, so they're unaffected.
+- On the pretend 2 Mbit/s relay with an app-like burst every 12 s: the first burst at full size froze for 1.6 s, later ones at half size stayed within about 0.3 s. A fast link stayed at full size and 60 fps. A link that turned fast was back at full size about 40 s later.
+- `PROMPTAWAY_SCREEN_BURSTS=1` with `PROMPTAWAY_SCREEN_TEST=busy` draws changes for 2 s in every 12.
