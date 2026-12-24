@@ -36,7 +36,7 @@ data class Input(val t: String, val x: Double = 0.0, val y: Double = 0.0, val b:
             "key" -> put("k", k).put("m", JSONArray(m))
             "text" -> put("s", s)
             "media" -> put("k", s)
-            "ack" -> put("c", c)
+            "ack", "got" -> put("c", c)
             "audio" -> put("on", b == 1)
         }
     }.toString()
@@ -76,7 +76,7 @@ class ScreenLink(private val host: String, private val port: Int, private val to
                 socket.soTimeout = 15_000
                 socket.connect(InetSocketAddress(host, port), 8_000)
                 socket.getOutputStream().apply {
-                    write("GET /api/screen?width=$width&acks=1&audio=${if (sound) 1 else 0} HTTP/1.1\r\nHost: $host:$port\r\nAuthorization: Bearer $token\r\n\r\n".toByteArray()); flush()
+                    write("GET /api/screen?width=$width&acks=2&audio=${if (sound) 1 else 0} HTTP/1.1\r\nHost: $host:$port\r\nAuthorization: Bearer $token\r\n\r\n".toByteArray()); flush()
                 }
                 val stream = BufferedInputStream(socket.getInputStream(), 1 shl 16)
                 val head = readHead(stream)
@@ -109,6 +109,8 @@ class ScreenLink(private val host: String, private val port: Int, private val to
                         runCatching { JSONObject(String(data)).optString("notice") }.getOrNull()?.let { withContext(Dispatchers.Main) { onNotice(it) } }
                         continue
                     }
+                    // It arrived. The Mac paces itself by this, not by when the decoder shows it, which can be a frame later.
+                    send(Input("got", c = captured))
                     val key = flags == 1
                     if (codec == null || size != (w to h)) {
                         if (!key) continue
@@ -137,7 +139,8 @@ class ScreenLink(private val host: String, private val port: Int, private val to
                         }
                     }
                     val decoder = codec!!
-                    val slot = slots.poll(100, java.util.concurrent.TimeUnit.MILLISECONDS) ?: continue
+                    // Never skip one: every frame builds on the one before, so the picture would stay broken until the next key frame.
+                    val slot = slots.poll(2, java.util.concurrent.TimeUnit.SECONDS) ?: throw IllegalStateException("The decoder stopped")
                     decoder.getInputBuffer(slot)!!.apply { clear(); put(data) }
                     decoder.queueInputBuffer(slot, 0, data.size, captured * 1000, if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
                     frames++; bytes += length + 4; delays += System.currentTimeMillis() - captured

@@ -14,8 +14,12 @@ import VideoToolbox
 /// so frames never wait in a queue somewhere. What may be on its way follows the shortest round trip seen and the bit rate.
 /// The bit rate drops at once when round trips grow, which means a queue is forming, as on a Tailscale relay,
 /// and rises gently while they stay short. Phones that don't confirm get every frame.
+///
+/// A phone's decoder may keep the newest frame until another one arrives. So arriving (`got`) and being shown (`ack`) are
+/// different things: only arriving says anything about the link, and while something isn't shown yet, a repeat of the same
+/// picture follows to push it out. Older phones only say `ack`, and the repeats keep those from stopping the picture too.
 final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
-    struct Viewer { var send: (Data, Bool) -> Void; var acks = false; var sendAudio: ((Data) -> Void)? = nil; var audio = false }
+    struct Viewer { var send: (Data, Bool) -> Void; var acks = false; var gots = false; var sendAudio: ((Data) -> Void)? = nil; var audio = false }
 
     // The Mac's sound, as Opus. Flags 4 in the frame stream.
     private let sound = DispatchQueue(label: "promptaway.sound", qos: .userInteractive)
@@ -24,6 +28,10 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
 
     /// Frames on their way to one phone, by capture time, with when each was sent.
     private struct Flight { var sent: [UInt64: (at: Double, bytes: Int)] = [:]; var trips: [(at: Double, rtt: Double)] = []; var shortest = 0.05; var lastTrip = 0.0
+        /// The newest real picture sent, and the newest one shown.
+        var newest: UInt64 = 0, seen: UInt64 = 0
+        /// When each recent frame left, repeats included.
+        var left: [(captured: UInt64, at: Double)] = []
         var shown: [(at: Double, bytes: Int)] = []
         /// What actually reached the phone in the last second, in bits a second.
         func delivered(_ now: Double) -> Double? {
@@ -45,6 +53,7 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     private var stream: SCStream?
     private var session: VTCompressionSession?
     private var last: CVPixelBuffer?          // a still screen sends no new frames, so a new viewer gets this one
+    private var lastSent: CVPixelBuffer?, sends = 0      // for repeats
     private var forceKey = true
     private var width = 0, height = 0, generation = 0
     /// The size the phone asked for, and the share of it sent now. On a slow link a smaller picture keeps it moving:
@@ -115,6 +124,16 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
 
     /// The phone has shown the frame captured at [captured] ms.
     func ack(_ id: UUID, _ captured: UInt64) {
+        lock.lock()
+        let seen = flights[id]?.seen ?? 0
+        flights[id]?.seen = max(seen, captured)
+        let gots = viewers[id]?.gots == true
+        lock.unlock()
+        if !gots { arrived(id, captured) }
+    }
+
+    /// The frame captured at [captured] ms has reached the phone, shown or not.
+    func arrived(_ id: UUID, _ captured: UInt64) {
         let now = Date().timeIntervalSince1970
         lock.lock()
         guard var flight = flights[id] else { return lock.unlock() }
@@ -125,8 +144,10 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
             flight.shortest = flight.trips.map(\.rtt).min() ?? flight.shortest
             flight.lastTrip = rtt
             // Waiting well beyond the shortest round trip means frames are queueing on the way. Send less, now, not in a second.
-            // A big frame takes longer to send by itself, which isn't a queue.
-            let queued = rtt - flight.shortest - Double(sent.bytes) * 8 / bitRate
+            // A big frame takes longer to send by itself, which isn't a queue. Nor is a decoder that waited for the next frame:
+            // for a phone that only says what it has shown, count from when that next one left.
+            let from = viewers[id]?.gots == true ? sent.at : flight.left.first { $0.captured > captured }?.at ?? sent.at
+            let queued = now - from - flight.shortest - Double(sent.bytes) * 8 / bitRate
             if queued > max(0.05, flight.shortest * 0.75), now - lastCut > max(0.2, flight.shortest * 2) {
                 lastCut = now
                 summary.cuts += 1
@@ -142,7 +163,7 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
                 if let session { VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: bitRate)) }
             }
         }
-        let done = flight.sent.filter { $0.key <= captured }          // shown in order, so anything older is done too
+        let done = flight.sent.filter { $0.key <= captured }          // in order, so anything older is done too
         flight.sent = flight.sent.filter { $0.key > captured }
         flight.shown.append((now, done.values.reduce(0) { $0 + $1.bytes }))
         flight.shown.removeAll { now - $0.at > 1 }
@@ -151,6 +172,28 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         if go { waiting = false }
         lock.unlock()
         if go { frames.async { self.resend() } }
+    }
+
+    /// Soon after a frame, if no other followed and it isn't shown yet, sends the same picture again. It's tiny, and a decoder
+    /// that keeps the newest frame then lets the real one go. Five tries at most, so a still screen goes quiet again.
+    private func push(after count: Int, tries: Int = 0) {
+        frames.asyncAfter(deadline: .now() + 0.04 * pow(2, Double(tries))) { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let hidden = self.sends == count && self.flights.values.contains { $0.newest > $0.seen }
+            let buffer = hidden ? self.lastSent : nil
+            self.lock.unlock()
+            guard let buffer else { return }
+            self.encode(buffer, again: true)
+            if tries < 4 { return self.push(after: count, tries: tries + 1) }
+            // Two seconds later it should be on the phone's screen. If it isn't, the phone is showing something old.
+            self.frames.asyncAfter(deadline: .now() + 2) {
+                self.lock.lock()
+                let stale = self.sends == count && self.flights.values.contains { $0.newest > $0.seen }
+                self.lock.unlock()
+                if stale { log("Screen: the phone still hasn't shown the newest picture") }
+            }
+        }
     }
 
     /// A frame the connection skipped never arrives, so it isn't waited for.
@@ -204,7 +247,7 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
             config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(Self.fastest))
             config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
             config.showsCursor = true
-            config.queueDepth = 3
+            config.queueDepth = 5                 // two are kept: the newest, and the one last sent
             config.capturesAudio = true
             config.sampleRate = Int(OpusEncoder.rate)
             config.channelCount = OpusEncoder.channels
@@ -223,7 +266,7 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         lock.lock()
         generation += 1
         let stream = stream, session = session
-        self.stream = nil; self.session = nil; last = nil; config = nil
+        self.stream = nil; self.session = nil; last = nil; lastSent = nil; config = nil
         testTimer?.cancel(); testTimer = nil
         lock.unlock()
         stream?.stopCapture { _ in }
@@ -298,7 +341,9 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
             context.fillEllipse(in: CGRect(x: p.x * Double(w) - 14, y: (1 - p.y) * Double(h) - 14, width: 28, height: 28))
         }
         CVPixelBufferUnlockBaseAddress(buffer, [])
-        offer(buffer)
+        // Between bursts nothing changes, and macOS sends no frames for a still screen.
+        let environment = ProcessInfo.processInfo.environment
+        if environment["PROMPTAWAY_SCREEN_BURSTS"] != "1" || Int(Date().timeIntervalSince1970) % 12 < 2 { offer(buffer) }
         let samples = ProcessInfo.processInfo.environment["PROMPTAWAY_SCREEN_TEST"] == "busy" ? 800 : 4_800    // one frame's worth
         sound.async { self.play { encoder, emit in encoder.addTone(samples, phase: &self.tone, emit: emit) } }
     }
@@ -331,7 +376,8 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         return (w, Int((Double(w) * Double(full.h) / Double(full.w)).rounded()) & ~1)
     }
 
-    private func encode(_ buffer: CVPixelBuffer) {
+    /// [again]: the same picture as before, only to push the last one out of the phone's decoder.
+    private func encode(_ buffer: CVPixelBuffer, again: Bool = false) {
         lock.lock()
         // The capture size changed: a new encoder for it, starting with a key frame, which the phone takes as a new size.
         let bw = CVPixelBufferGetWidth(buffer), bh = CVPixelBufferGetHeight(buffer)
@@ -343,9 +389,11 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         if session != nil { forceKey = false }
         let now = Date().timeIntervalSince1970
         let captured = UInt64(now * 1000)
-        adapt(now, session)
+        if !again { adapt(now, session); lastSent = buffer; sends += 1 }
+        let count = sends, asks = !flights.isEmpty
         lock.unlock()
         guard let session else { return }
+        if !again, asks { push(after: count) }
         let options = key ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
         VTCompressionSessionEncodeFrame(session, imageBuffer: buffer, presentationTimeStamp: CMTime(seconds: CACurrentMediaTimeSafe(), preferredTimescale: 1_000_000),
                                         duration: .invalid, frameProperties: options, infoFlagsOut: nil) { [weak self] status, _, sample in
@@ -360,7 +408,12 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
             let sentAt = Date().timeIntervalSince1970
             self.lock.lock()
             let all = Array(self.viewers.values)
-            for id in self.flights.keys { self.flights[id]?.sent[captured] = (sentAt, packet.count) }
+            for id in self.flights.keys {
+                self.flights[id]?.left.append((captured, sentAt))
+                self.flights[id]?.left.removeAll { sentAt - $0.at > 6 }
+                // Repeats aren't waited for: they're tiny, and one may stay in the decoder.
+                if !again { self.flights[id]?.sent[captured] = (sentAt, packet.count); self.flights[id]?.newest = captured }
+            }
             self.lock.unlock()
             all.forEach { $0.send(packet, frame.key) }
         }

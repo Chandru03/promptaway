@@ -394,4 +394,12 @@ class LogicTest {
         val state = Wire.state(JSONObject("""{"sessions":[{"id":"a","agents":2},{"id":"b"}]}"""))
         assertEquals(listOf(2, 0), state.sessions.map { it.agents })
     }
+
+    @Test fun framesAreConfirmedWithTheirTime() {
+        for (kind in listOf("got", "ack")) {
+            val line = Input(kind, c = 1_798_100_000_123).json()
+            assertEquals(kind, JSONObject(line).getString("t")); assertEquals(1_798_100_000_123, JSONObject(line).getLong("c"))
+            assertTrue("short enough for the Mac to read it as a confirmation", line.length < 64)
+        }
+    }
 }

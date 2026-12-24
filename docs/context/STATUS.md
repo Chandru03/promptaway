@@ -26,12 +26,12 @@ Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. 
 - **The Mac's screen on the Fold**, at up to the display's rate (60 on Chandru's MacBook Air), with a Mac keyboard, a trackpad with Mac gestures, and typing with the phone's own keyboard. Chandru saw the picture on the Fold, at about 28 frames a second before the speed-up. The controls were tested on the emulator against the Mac's test mode, which posts nothing.
 
 - **Unlocking the Mac with a fingerprint**, like Nimvo's Face ID. The password is kept only on the phone, encrypted with a key that opens only after the fingerprint or the phone's PIN. The Mac types it only at its lock screen. Tested on the emulator against the Mac's test mode.
-- **The Mac's sound** while its screen is open, as Opus. Chandru heard it on the Fold, with some crackling and lag. A buffer that adapts to the network was added to fix that. Not yet confirmed on the Fold.
+- **The Mac's sound** while its screen is open, as Opus. On the Fold, with a buffer that adapts to the network, its log showed no gaps in 3,500 pieces.
 - The deck was redesigned after Nimvo's photos: a keyboard plate, capital letters, bare function icons, a voice button, and a smaller keyboard on the cover screen.
 
 ## Not tested yet
 - Unlocking a real locked Mac
-- The smoother sound and the new video pacing on the Fold. On a pretend 2 Mbit/s relay that stops for 2 s, the picture is current again within 2 s instead of trailing by 6. On a fast link it still runs at 60 fps.
+- The picture on the Fold without the 5 s stops, installed on 2026-12-24 at 10:21. With a pretend phone that keeps a frame, the longest stop fell from 4.9 s to about 0.15 s on a slow link (0.5 s in the first moments), and 0.04 s on a fast one.
 - Controlling the real Mac from the Fold
 - **iPhone notifications** with the phone locked, how long iOS lets the app stay connected, the banner and sound themselves (Sleep Focus was on during the test), and tapping one
 - On a real iPhone: waiting prompts, moving a session, Run in background, and the Send key in a question

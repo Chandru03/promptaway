@@ -50,7 +50,7 @@ final class API {
                 ScreenShare.ask()
                 return connection.respond(403, json: ["error": "Allow Promptaway to record your Mac’s screen. On the Mac, open System Settings, then Privacy & Security, then Screen & System Audio Recording, switch on Promptaway, and choose Quit & Reopen."])
             }
-            screenStream(connection, width: Int(request.query["width"] ?? "") ?? 1600, acks: request.query["acks"] == "1", audio: request.query["audio"] == "1")
+            screenStream(connection, width: Int(request.query["width"] ?? "") ?? 1600, acks: request.query["acks"] ?? "", audio: request.query["audio"] == "1")
         case ("GET", "sessions", 3) where parts[2] == "messages":
             hub.messages(parts[1]) { result in self.reply(connection, result.map { ["items": Hub.object($0)] }) }
         case ("POST", "unlock", 1):
@@ -88,7 +88,7 @@ final class API {
     }
 
     /// Frames are skipped while the link is slow, and the picture restarts from the next key frame, so it never falls behind.
-    private func screenStream(_ connection: HTTPConnection, width: Int, acks: Bool, audio: Bool) {
+    private func screenStream(_ connection: HTTPConnection, width: Int, acks: String, audio: Bool) {
         var key: UUID?, waiting = false
         let queue = hub.queue, screen = screen
         connection.startBinary { if let key { screen.remove(key) } }
@@ -104,6 +104,11 @@ final class API {
                 // Sound on or off. Not input, so it needs no permission.
                 if line.count < 40, line.range(of: Data("\"audio\"".utf8)) != nil {
                     if let key, let row = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any] { screen.setAudio(key, row["on"] as? Bool == true) }
+                    continue
+                }
+                // A frame arrived. Not input, so it needs no permission.
+                if line.count < 64, line.range(of: Data("\"got\"".utf8)) != nil {
+                    if let key, let row = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any], let c = (row["c"] as? NSNumber)?.uint64Value { screen.arrived(key, c) }
                     continue
                 }
                 // A confirmation that a frame was shown. Not input, so it needs no permission.
@@ -132,7 +137,7 @@ final class API {
                 waiting = false
                 connection.sendBinary(packet)
             }
-        }, acks: acks, sendAudio: { [weak connection] packet in
+        }, acks: acks == "1" || acks == "2", gots: acks == "2", sendAudio: { [weak connection] packet in
             // Sound is never held back for pacing or dropped for video: it's 16 KB a second, and a missing piece is a click.
             // Only a connection that has stopped moving loses it. The phone's buffer and catch-up keep it in time.
             queue.async { if let connection, !connection.isClosed, connection.backlog < 200 { connection.sendBinary(packet) } }
