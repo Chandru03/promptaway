@@ -9,11 +9,19 @@ Facts that took effort to learn. Checked on 2026-12-23 with Claude Code 2.1.312 
 - Stop a turn: send `control_request` with subtype `interrupt`. The turn ends with an error result, which isn't a failure.
 - Queueing, tested on 2.1.312: a user message with `priority` `later` waits for the turn to end, and with none it's slipped in between two tool calls. `now` waits for the running command, so forcing needs an `interrupt`. That stops a command at once, and queued messages then run. `cancel_async_message` (`message_uuid`) drops a queued one.
 - `background_tasks` moves running commands to the background, and the turn goes on. It only works after `system/task_started`, about 5 s into a command. Before that it succeeds but does nothing. `system/background_tasks_changed` lists what's still running, and Claude takes a turn by itself when one ends, so don't close that process.
+- Settings, tested on 2.1.274 and 2.1.357: `initialize` returns `models`, `agents` and `current_permission_mode` without a prompt, in about a second or less. `set_model`, `set_permission_mode` and `apply_flag_settings` (`effortLevel`) work in the middle of a turn. `get_settings` returns the model and effort in use under `applied`, and also all settings, so never log it.
+- `initialize` also returns `commands`: skills and commands with `name`, `description`, `argumentHint` and `aliases`, about 54 KB for 105 of them. `system/commands_changed` carries the new list. A prompt starting with `/<name>` runs one, also when the phone sends it.
+- `get_usage` returns the plan's limits (`rate_limits.limits`) without a prompt. With `skip_behaviors` it takes 0.3 s. Without it, it also reads recent sessions for `behaviors`, which took about 4 s. The extension's own code calls this experimental, so recheck it after updates. `initialize` returns the `account`.
+- A mode change is announced to everyone with `system/status` and `permissionMode`. A model or effort change isn't announced.
+- `auto` is refused if the model doesn't support it. `bypassPermissions` is refused unless Claude was started with it allowed.
+- Agents show up as `task_started`, `task_progress`, `task_updated` and `task_notification` with `task_type` `local_agent`. In 2.1.274 they ran in the background and the turn ended before they did.
+- `@agent-<name>` in a prompt starts that agent, also with `-p`.
 - `--resume <old> --fork-session --session-id <new>` lets us choose the copy's id.
 - `claude agents --json` lists VS Code sessions too, although the docs are unclear. It takes about 0.1 s and 146 MB while it runs.
 - Conversations are at `~/.claude/projects/<folder>/<session id>.jsonl`. The format is internal. One real file was 1.6 GB, and most bytes are records we don't need. Skip rows with `isMeta`, `isSidechain`, or an `origin.kind` other than `human`.
 - A conversation file holds its titles in `custom-title` and `ai-title` rows (the newest counts), and `entrypoint` says what started it: `claude-vscode`, `cli` or `sdk-…`. The first and last few hundred KB are enough.
 - Saved messages can reach us before the last live text for the same message, so the phone must drop late live text.
+- A Mac can have several copies of `claude`. Hariharan's had a forgotten 2.1.119 in `~/.local/bin` beside 2.1.274 from npm. The old one has no `agents --json`, so the app showed no sessions at all. We now follow the terminal's order and take the first copy that can list sessions.
 - Apps opened from Finder get a bare `PATH`. We ask the login shell for the real one.
 
 ## Sharing a session with VS Code (tested with extension 2.1.357)
@@ -68,3 +76,14 @@ Facts that took effort to learn. Checked on 2026-12-23 with Claude Code 2.1.312 
 - An open lid doesn't stop idle sleep. We hold `PreventUserIdleSystemSleep`.
 - SwiftUI apps build with Command Line Tools only. Tests and iOS need Xcode.
 - SwiftPM's `Bundle.module` doesn't suit a signed app, so the build script copies `web/` into Resources.
+
+## iOS (checked with Xcode 27.3)
+- `BGContinuedProcessingTask` (iOS 26) must be asked for while the app is still in front, so we do it when the app becomes inactive, not when it's in the background. Its id must start with the bundle id and be listed in Info.plist, where a `.*` ending is allowed. It isn't available to the Mac build that draws the screens. On iOS 27.3 it was granted at once and needed no entitlement, also with a free Apple account. It shows in the Dynamic Island with a button to stop it.
+- `devicectl device process launch --console` shows what the app prints, also in the background, and launching `com.apple.Preferences` puts our app out of sight. That tests notifications without touching the phone. Look for a Focus (the bed or moon icon) before deciding that a notification is missing.
+- In a text field that grows, the return key types a new line instead of calling `onSubmit`, so the question field watches for one. From SwiftUI's known behaviour, not yet tried on a phone.
+- A free Apple account can have 3 of its apps on a phone at once, and each stops opening after 7 days until it's installed again. `scripts/install-ios.sh` does that.
+- `URLSession`'s `bytes.lines` also splits on characters such as U+2028, which may appear inside our JSON. Split on the newline byte instead.
+- A request's timeout also covers connecting, so a 35 second one would hold up reconnecting to a Mac that's gone. Limit the opening separately.
+- iOS has no direct way to ask whether local network access is allowed. An `NWConnection` that waits with `localNetworkDenied` tells us, also while iOS is still asking.
+- Mobile networks use 100.64.0.0/10 too. The app looks for Tailscale's `fd7a:115c:a1e0::/48` address to say whether it's on.
+- `xcrun devicectl device capture screenshot` takes screenshots of a real iPhone.

@@ -11,7 +11,7 @@ public final class Hub: @unchecked Sendable {
         public var connectedPhones = 0
         public var available = true
         public var allowLocalNetwork = false
-        public var claudeFound = true
+        public var claudeFound = true, claudeOutdated = false
         public var serverError: String?
         public var editor = EditorSetup.Status.notInstalled
         public init() {}
@@ -42,7 +42,7 @@ public final class Hub: @unchecked Sendable {
     private var errors: [String: String] = [:]
     private var modified: [String: Double] = [:]
     private var saved: [Transcript.Saved] = [], lastScan = Date.distantPast, hasListed = false
-    private var claudeFound = true, prepared = false
+    private var claudeFound = true, claudeOutdated = false, prepared = false
     private var serverError: String?
     private var addresses = Addresses()
     private var restartsAutomatically = false
@@ -50,6 +50,9 @@ public final class Hub: @unchecked Sendable {
     private var listeners: [UUID: Listener] = [:]
     private var followers: [String: Follower] = [:]
     private var drafts: [String: (reset: Bool, text: String)] = [:]
+    private var agentNews: Set<String> = []
+    private var looks: [String: (setup: Setup, at: Date)] = [:]        // by folder: what a session would start with
+    private var looking: [String: [(Setup?) -> Void]] = [:]
     private var pairCodes: [String: Date] = [:]
     private var pairFailures: [Date] = []
 
@@ -92,6 +95,7 @@ public final class Hub: @unchecked Sendable {
             cli.prepare { url in
                 self.queue.async { [self] in
                     claudeFound = url != nil
+                    claudeOutdated = cli.outdated
                     watchSessions()
                     refreshList()
                 }
@@ -122,7 +126,7 @@ public final class Hub: @unchecked Sendable {
 
     private func tick() {
         // Free Claude processes that have been quiet for five minutes. They resume on the next prompt.
-        for runner in runners.values where !runner.isWorking && !runner.hasBackground && runner.lastActive.timeIntervalSinceNow < -300 { release(runner) }
+        for runner in runners.values where canClose(runner) && runner.lastActive.timeIntervalSinceNow < -300 { release(runner) }
         scanSaved()
         if store.state.available, server?.isReady != true { restartServer() }
         editor = EditorSetup.status(home: store.folder)
@@ -271,7 +275,7 @@ public final class Hub: @unchecked Sendable {
             self.queue.async { [self] in
                 listing = false
                 lastListed = Date()
-                if let rows { apply(rows) }
+                if let rows { claudeOutdated = false; apply(rows) }
                 if !prepared {
                     prepared = true
                     if store.state.available { startServer() }
@@ -294,7 +298,7 @@ public final class Hub: @unchecked Sendable {
         if !openBefore.isSubset(of: listed.map(\.id)) { lastScan = .distantPast }      // one was closed, so look for it
         joinShared()
         // Someone opened a session we had continued. It's theirs again as soon as the turn is over.
-        for row in elsewhere { if let runner = runners[row.id], !runner.isWorking { release(runner) } }
+        for row in elsewhere { if let runner = runners[row.id], !runner.stream.isBusy { release(runner) } }
         for row in elsewhere where moving.contains(row.id) && (isIdle(row) || canJoin(row)) { takeOver(row) { _ in } }
         for id in moving where !listed.contains(where: { $0.id == id }) { setMoving(id, false) }
         updateModified()
@@ -312,6 +316,9 @@ public final class Hub: @unchecked Sendable {
     private func isClosing(_ id: String) -> Bool {
         own.contains { $0.value == id && $0.key != runners[id]?.pid && Processes.isOurs($0.key) }
     }
+
+    /// Nothing runs in it that closing would stop.
+    private func canClose(_ runner: Runner) -> Bool { !runner.stream.isBusy && !runner.stream.hasBackground }
 
     /// From here on nothing is sent to it, so a prompt can't be lost while it closes.
     private func release(_ runner: Runner) {
@@ -421,14 +428,15 @@ public final class Hub: @unchecked Sendable {
             SessionInfo(id: session.id, title: session.title, project: (session.cwd as NSString).lastPathComponent, path: short(session.cwd),
                         status: approvals.contains { $0.sessionId == session.id } ? .needsYou : (runners[session.id]?.isWorking ?? finishing.contains(session.id)) ? .working : .idle,
                         promptMode: .direct, startedFromPhone: session.reopened != true, updatedAt: max(session.updatedAt, modified[session.id] ?? 0), error: errors[session.id],
-                        queue: waiting(for: session.id), canBackground: runners[session.id]?.canBackground == true)
+                        agents: working(runners[session.id]), queue: waiting(for: session.id), canBackground: runners[session.id]?.stream.canBackground == true)
         }
         result += outside.map { row in
             if let live = shared[row.pid] {
                 let mine = approvals.contains { $0.sessionId == row.id }
                 return SessionInfo(id: row.id, title: row.name ?? "Untitled session", project: (row.cwd as NSString).lastPathComponent, path: short(row.cwd),
                                    status: mine ? .needsYou : live.isWorking ? .working : .idle, promptMode: .direct, startedFromPhone: false,
-                                   updatedAt: modified[row.id] ?? row.startedAt / 1000, error: errors[row.id], queue: waiting(for: row.id), canBackground: live.canBackground)
+                                   updatedAt: modified[row.id] ?? row.startedAt / 1000, error: errors[row.id], agents: working(live),
+                                   queue: waiting(for: row.id), canBackground: live.stream.canBackground)
             }
             // The connection dropped for a moment. Prompts wait for it, so nothing changes for the person.
             if canJoin(row), (unreachable[row.pid] ?? Date()).timeIntervalSinceNow > -10 {
@@ -451,6 +459,8 @@ public final class Hub: @unchecked Sendable {
         let order: [SessionStatus: Int] = [.needsYou: 0, .waitingAtMac: 1, .working: 2, .idle: 3]
         return result.sorted { (order[$0.status]!, -$0.updatedAt) < (order[$1.status]!, -$1.updatedAt) }
     }
+
+    private func working(_ live: Conversation?) -> Int { live?.stream.agents.filter { $0.state == "working" }.count ?? 0 }
 
     func snapshot() -> Snapshot {
         dropExited()
@@ -505,6 +515,7 @@ public final class Hub: @unchecked Sendable {
             state.available = store.state.available
             state.allowLocalNetwork = store.state.allowLocalNetwork
             state.claudeFound = claudeFound
+            state.claudeOutdated = claudeOutdated
             state.serverError = serverError
             state.editor = editor
             guard state != lastSent else { return }
@@ -536,6 +547,7 @@ public final class Hub: @unchecked Sendable {
         if let session = listener.session { follow(session) }
         updateWatching()
         if let data = try? JSONSerialization.data(withJSONObject: ["type": "state", "state": Hub.object(listener.quiet ? snapshot().quiet : snapshot())]) { listener.send(data) }
+        if let session = listener.session { showSetup(session) }
         refreshList()
         scanSaved()
         publish()
@@ -576,6 +588,125 @@ public final class Hub: @unchecked Sendable {
         followers[id] = Follower(queue: queue, from: start, find: { Transcript.locate(id: id, cwd: cwd) }) { [weak self] items in
             self?.broadcast(["type": "items", "session": id, "items": Hub.object(items)], session: id)
         }
+    }
+
+    // MARK: Model, effort, mode and agents
+
+    /// Tells a phone that just opened a session what it's set to and which agents it has.
+    private func showSetup(_ id: String) {
+        if let live = conversation(id) {
+            if live.stream.setup.isKnown || live.stream.setup.note != nil { sendSetup(live.stream.setup, id) }       // otherwise it follows when Claude answers
+            sendAgents(id)
+        } else if !elsewhere.contains(where: { $0.id == id }), let cwd = cwd(of: id) {
+            look(cwd) { [self] setup in if let setup, conversation(id) == nil { sendSetup(setup.with(store.state.picks?[id]), id) } }
+        }
+    }
+
+    private func sendSetup(_ setup: Setup, _ id: String) {
+        func send(_ setup: Setup) { broadcast(["type": "setup", "session": id, "setup": Hub.object(setup)], session: id) }
+        send(setup)
+        // A session whose bridge is older than the list of skills. The same folder gives the same skills.
+        guard setup.commands.isEmpty, listeners.values.contains(where: { $0.session == id }), let cwd = cwd(of: id) else { return }
+        look(cwd) { [self] found in
+            guard let found, !found.commands.isEmpty else { return }
+            var full = conversation(id)?.stream.setup ?? setup
+            if full.commands.isEmpty { full.commands = found.commands }
+            send(full)
+        }
+    }
+    private func sendAgents(_ id: String) { broadcast(["type": "agents", "session": id, "agents": Hub.object(conversation(id)?.stream.agents ?? [])], session: id) }
+
+    /// Asks Claude Code what it offers in a folder, without a conversation. Takes under a second, and is kept for five minutes.
+    private func look(_ cwd: String, done: @escaping (Setup?) -> Void) {
+        if let known = looks[cwd], known.at.timeIntervalSinceNow > -300 { return done(known.setup) }
+        if looking[cwd] != nil { looking[cwd]!.append(done); return }
+        looking[cwd] = [done]
+        visit(cwd) { [self] runner in
+            if let setup = runner?.stream.setup, setup.isKnown { looks[cwd] = (setup, Date()) }
+            runner?.finish()
+            looking.removeValue(forKey: cwd)?.forEach { $0(looks[cwd]?.setup) }
+        }
+    }
+
+    /// Starts Claude without a conversation and hands it over once it's ready. Whoever gets it must finish it.
+    private func visit(_ cwd: String, use: @escaping (Runner?) -> Void) {
+        var runner: Runner?, handed = false
+        func hand(_ ready: Runner?) {
+            guard !handed else { return }
+            handed = true
+            if ready == nil { runner?.finish() }
+            use(ready)
+        }
+        runner = Runner(cli: cli, sessionId: "", cwd: cwd, start: .look, queue: queue) { [weak self] event in
+            switch event {
+            case .setup: hand(runner)
+            case .ended:
+                if let pid = runner?.pid { self?.own[pid] = nil; self?.saveOwn() }
+                hand(nil)
+                runner = nil
+            default: break
+            }
+        }
+        guard let runner else { return hand(nil) }
+        own[runner.pid] = "look"            // so it's never listed as someone's session
+        saveOwn()
+        queue.asyncAfter(deadline: .now() + 12) { hand(nil) }
+    }
+
+    /// Asks the session's own Claude, because sessions can have different logins. Without one, a short-lived Claude answers for this Mac's login.
+    func usage(_ id: String?, details: Bool, done: @escaping (Result<[String: Any], HubError>) -> Void) {
+        func answer(_ result: Result<Usage, HubError>) { done(result.map { ["usage": Hub.object($0)] }) }
+        if let id, let stream = conversation(id)?.stream, stream.tellsUsage, stream.setup.isKnown { return stream.usage(details: details, done: answer) }
+        visit(id.flatMap(cwd(of:)) ?? NSHomeDirectory()) { runner in
+            guard let runner else { return answer(.failure(HubError(503, "Your Mac couldn't ask Claude for your usage. Try again."))) }
+            runner.stream.usage(details: details) { runner.finish(); answer($0) }
+        }
+    }
+
+    /// For the new session screen.
+    func setup(folder path: String, done: @escaping (Result<[String: Any], HubError>) -> Void) {
+        guard let cwd = folder(for: path) else { return done(.failure(HubError(403, "Choose a project that's already open on your Mac."))) }
+        look(cwd) { done($0.map { .success(["setup": Hub.object($0)]) } ?? .failure(HubError(503, "Your Mac couldn't read Claude's settings. Try again."))) }
+    }
+
+    func change(_ id: String, _ picks: Setup.Picks, done: @escaping (Result<[String: Any], HubError>) -> Void) {
+        func answer(_ setup: Setup) { done(.success(["setup": Hub.object(setup)])) }
+        if let live = conversation(id) {
+            let now = live.stream.setup
+            guard now.isKnown else { return done(.failure(HubError(409, now.note ?? "Claude is still starting. Try again in a moment."))) }
+            if let problem = now.problem(with: picks) { return done(.failure(HubError(400, problem))) }
+            return live.stream.change(picks) { result in
+                switch result {
+                case .success: answer(live.stream.setup)
+                case .failure(let error): done(.failure(error))
+                }
+            }
+        }
+        if let row = elsewhere.first(where: { $0.id == id }) { return done(.failure(HubError(409, note(for: row).text))) }
+        guard let cwd = cwd(of: id) else { return done(.failure(HubError(404, "This session is no longer on your Mac."))) }
+        look(cwd) { [self] base in
+            guard conversation(id) == nil else { return change(id, picks, done: done) }      // it started meanwhile
+            guard let base else { return done(.failure(HubError(503, "Your Mac couldn't read Claude's settings. Try again."))) }
+            let now = base.with(store.state.picks?[id])
+            if let problem = now.problem(with: picks) { return done(.failure(HubError(400, problem))) }
+            let next = now.with(picks)
+            remember(next.picks, for: id)
+            sendSetup(next, id)
+            answer(next)
+        }
+    }
+
+    /// Kept per session, so it opens again with the same model, effort and mode.
+    private func remember(_ picks: Setup.Picks, for id: String) {
+        guard !picks.isEmpty, store.state.picks?[id] != picks else { return }
+        var all = store.state.picks ?? [:]
+        all[id] = picks
+        if all.count > 200 {
+            let known = Set(listed.map(\.id) + store.state.sessions.map(\.id) + saved.map(\.id) + [id])
+            all = all.filter { known.contains($0.key) }
+        }
+        store.state.picks = all
+        store.save()
     }
 
     // MARK: Actions
@@ -661,7 +792,7 @@ public final class Hub: @unchecked Sendable {
     }
 
     func background(_ id: String) -> Result<Void, HubError> {
-        guard let live = conversation(id), live.canBackground else { return .failure(HubError(409, "Nothing is running that can move to the background.")) }
+        guard let live = conversation(id), live.stream.canBackground else { return .failure(HubError(409, "Nothing is running that can move to the background.")) }
         live.background()
         return .success(())
     }
@@ -708,6 +839,7 @@ public final class Hub: @unchecked Sendable {
                 listed.removeAll { $0.pid == row.pid }
                 if !store.state.sessions.contains(where: { $0.id == row.id }) { addSession(row.id, cwd: row.cwd, title: row.name ?? "Untitled session", reopened: true) }
                 setMoving(row.id, false)
+                showSetup(row.id)           // a phone that's looking can choose the model and mode from now on
                 drain(row.id, patience: 0)
                 return done(.success(()))
             }
@@ -739,7 +871,9 @@ public final class Hub: @unchecked Sendable {
                 if !store.state.sessions.contains(where: { $0.id == id }), let old = closed.first(where: { $0.id == id }) {
                     addSession(id, cwd: old.cwd, title: old.title, reopened: true)
                 }
-                done(prompt(id, text: text, receipt: receipt, copy: copy))
+                // What it's set to must be something this Claude offers. Known already if a phone has the session open.
+                guard conversation(id) == nil, store.state.picks?[id] != nil, let cwd = cwd(of: id) else { return done(prompt(id, text: text, receipt: receipt, copy: copy)) }
+                look(cwd) { _ in done(self.prompt(id, text: text, receipt: receipt, copy: copy)) }
             }
         }
     }
@@ -776,10 +910,19 @@ public final class Hub: @unchecked Sendable {
         return deliver(text, to: runner, session: target, receipt: receipt)
     }
 
-    func newSession(folder path: String, text: String, receipt: String) -> Result<String, HubError> {
+    func newSession(folder path: String, text: String, picks: Setup.Picks, receipt: String, done: @escaping (Result<String, HubError>) -> Void) {
+        guard !picks.isEmpty, store.state.receipts[receipt] == nil, let cwd = folder(for: path) else { return done(newSession(folder: path, text: text, picks: nil, receipt: receipt)) }
+        look(cwd) { [self] setup in
+            if let problem = setup?.problem(with: picks) { return done(.failure(HubError(400, problem))) }
+            done(newSession(folder: path, text: text, picks: picks, receipt: receipt))
+        }
+    }
+
+    private func newSession(folder path: String, text: String, picks: Setup.Picks?, receipt: String) -> Result<String, HubError> {
         if let earlier = store.state.receipts[receipt] { return .success(earlier) }
         guard let cwd = folder(for: path) else { return .failure(HubError(403, "Choose a project that's already open on your Mac.")) }
         let id = UUID().uuidString.lowercased()
+        if let picks { remember(picks, for: id) }
         guard let runner = startRunner(id, cwd: cwd, start: .new) else { return .failure(startError) }
         addSession(id, cwd: cwd, title: text)
         return deliver(text, to: runner, session: id, receipt: receipt)
@@ -807,11 +950,13 @@ public final class Hub: @unchecked Sendable {
 
     private func startRunner(_ id: String, cwd: String, start: Runner.Start) -> Runner? {
         if runners.count >= 6 {
-            guard let quiet = runners.values.filter({ !$0.isWorking && !$0.hasBackground }).min(by: { $0.lastActive < $1.lastActive }) else { return nil }
+            guard let quiet = runners.values.filter(canClose).min(by: { $0.lastActive < $1.lastActive }) else { return nil }
             release(quiet)
         }
+        var picks = store.state.picks?[id]
+        if let wanted = picks?.model, let offered = looks[cwd]?.setup, !offered.models.contains(where: { $0.id == wanted }) { picks?.model = nil }     // chosen in another version
         weak var created: Runner?
-        guard let runner = Runner(cli: cli, sessionId: id, cwd: cwd, start: start, queue: queue, onEvent: { [weak self] event in
+        guard let runner = Runner(cli: cli, sessionId: id, cwd: cwd, start: start, picks: picks, queue: queue, onEvent: { [weak self] event in
             if let created { self?.handle(event, session: id, from: created) }
         }) else { return nil }
         created = runner
@@ -851,12 +996,19 @@ public final class Hub: @unchecked Sendable {
                                       tool: ToolText.title(tool), summary: ToolText.summary(tool, input).clipped(300), detail: ToolText.detail(tool, input),
                                       questions: tool == "AskUserQuestion" ? ToolText.questions(input) : nil, createdAt: Date().timeIntervalSince1970))
         case .cancelAsk(let requestId): dropApprovals { $0.id == "\(id):\(requestId)" }
+        case .setup:
+            remember(source.stream.setup.picks, for: id)
+            return sendSetup(source.stream.setup, id)
+        case .agents:
+            // Several agents can report many steps a second.
+            if agentNews.insert(id).inserted { queue.asyncAfter(deadline: .now() + 0.3) { [self] in agentNews.remove(id); sendAgents(id) } }
         case .failed(let message):
             errors[id] = message
             hold(id, "Not sent, because Claude's last turn ended with an error.")
         case .tasks: break
         case .ended:
             dropApprovals { $0.sessionId == id }
+            sendAgents(id)
             if let runner = source as? Runner {
                 own[runner.pid] = nil; listed.removeAll { $0.pid == runner.pid }
                 saveOwn()

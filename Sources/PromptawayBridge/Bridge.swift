@@ -9,8 +9,12 @@ final class Bridge {
     private let outside = DispatchQueue(label: "promptaway.bridge.app")
     private var pending: [String: Data] = [:]   // permission requests nobody has answered
     private var settled: Set<String> = []       // answered from the phone, so VS Code's late reply is dropped
-    private var tasks: [String: Data] = [:]     // what's running, for an app that joins later
     private var working = false, inputOpen = true
+    private var asked: String?                  // VS Code's own question about models and agents
+    private var changes: Set<String> = []       // VS Code's requests that change a setting
+    private var facts: [String: Any]?, mode: String?
+    private var tasks: [String: [String: Any]] = [:]       // what Claude is running, for an app that joins later
+    private var background: [String: Any]?      // Claude's own list of what keeps running after the turn
     private var app: Int32 = -1, watching = false, queued = 0
     private var listener: Int32 = -1, path = ""
     private let relay = DispatchSemaphore(value: 0)
@@ -49,8 +53,13 @@ final class Bridge {
             lock.unlock()
             if late { return }
             if shared { tell(["type": "control_cancel_request", "request_id": id]) }
-        } else if line.has("\"interrupt\""), let row = parse(line), (row["request"] as? [String: Any])?["subtype"] as? String == "interrupt" {
-            tell(["type": "bridge_stopping"])
+        } else if line.kind == "control_request", let row = parse(line), let id = row["request_id"] as? String {
+            switch (row["request"] as? [String: Any])?["subtype"] as? String {
+            case "interrupt": tell(["type": "bridge_stopping"])
+            case "initialize": lock.lock(); asked = id; lock.unlock()
+            case "set_model", "apply_flag_settings", "set_max_thinking_tokens", "set_permission_mode": lock.lock(); changes.insert(id); lock.unlock()
+            default: break
+            }
         } else if line.kind == "user" {
             setWorking(true)
             tell(["type": "assistant"])
@@ -72,24 +81,25 @@ final class Bridge {
             }
         case "control_response":
             // Replies to Promptaway's own requests mean nothing to VS Code.
-            if line.has("\"promptaway-"), let id = (parse(line)?["response"] as? [String: Any])?["request_id"] as? String, id.hasPrefix("promptaway-") { return }
+            if line.has("\"promptaway-"), let reply = parse(line)?["response"] as? [String: Any], let id = reply["request_id"] as? String, id.hasPrefix("promptaway-") {
+                return pass(reply, id)
+            }
+            lock.lock(); let expected = asked != nil || !changes.isEmpty; lock.unlock()
+            if expected, let reply = parse(line)?["response"] as? [String: Any], let id = reply["request_id"] as? String { learn(reply, id) }
+        case "system":
+            if line.has("\"permissionMode\"") || line.has("\"task_") || line.has("\"commands_changed\"") || line.has("\"background_tasks_changed\"") { follow(line) }
         case "assistant":
             setWorking(true)
             tell(["type": "assistant"])
-        case "system":
-            guard line.has("\"task_"), let row = parse(line), let subtype = row["subtype"] as? String,
-                  ["task_started", "task_updated", "task_notification", "background_tasks_changed"].contains(subtype) else { break }
-            lock.lock()
-            if subtype == "background_tasks_changed" { tasks[subtype] = line }
-            else if let id = row["task_id"] as? String { tasks[id] = subtype == "task_started" ? line : nil }
-            lock.unlock()
-            send(line)
         case "stream_event":
             lock.lock(); let wanted = watching; lock.unlock()
             if wanted { send(line) }
         case "result":
             setWorking(false)
-            lock.lock(); pending = [:]; settled = []; tasks = tasks.filter { $0.key == "background_tasks_changed" }; lock.unlock()
+            lock.lock()
+            pending = [:]; settled = []
+            tasks = tasks.filter { $0.value["is_backgrounded"] as? Bool == true }
+            lock.unlock()
             send(line)
         default: break
         }
@@ -114,10 +124,91 @@ final class Bridge {
             setWorking(true)
             write(line, to: input, claudeWrite)
         case "control_request":
-            guard ((row["request"] as? [String: Any])?["subtype"] as? String).map({ ["interrupt", "background_tasks"].contains($0) }) == true else { return }
-            write(line, to: input, claudeWrite)
+            guard let id = row["request_id"] as? String, id.hasPrefix("promptaway-"), let request = allowed(row["request"] as? [String: Any] ?? [:]),
+                  let safe = encode(["type": "control_request", "request_id": id, "request": request]) else { return }
+            write(safe, to: input, claudeWrite)
         default: break
         }
+    }
+
+    /// The only requests Promptaway may make, rebuilt from the parts we know. Switching permissions off isn't among them.
+    private func allowed(_ request: [String: Any]) -> [String: Any]? {
+        guard let subtype = request["subtype"] as? String else { return nil }
+        switch subtype {
+        case "interrupt", "get_settings", "background_tasks": return ["subtype": subtype]
+        case "get_usage": return ["subtype": subtype, "skip_behaviors": request["skip_behaviors"] as? Bool == true]
+        case "set_model": return (request["model"] as? String).map { ["subtype": subtype, "model": $0] }
+        case "set_permission_mode":
+            guard let mode = request["mode"] as? String, ["default", "acceptEdits", "plan", "auto"].contains(mode) else { return nil }
+            return ["subtype": subtype, "mode": mode]
+        case "apply_flag_settings":
+            return ((request["settings"] as? [String: Any])?["effortLevel"] as? String).map { ["subtype": subtype, "settings": ["effortLevel": $0]] }
+        default: return nil
+        }
+    }
+
+    // MARK: Settings and tasks
+
+    /// Claude's settings can hold the person's keys, so only the model and effort go any further. The other parts are plan usage.
+    private func pass(_ reply: [String: Any], _ id: String) {
+        var short: [String: Any] = ["subtype": reply["subtype"] ?? "error", "request_id": id]
+        if let error = reply["error"] { short["error"] = error }
+        if let answer = reply["response"] as? [String: Any] {
+            var safe = answer.filter { ["subscription_type", "rate_limits_available", "rate_limits", "behaviors"].contains($0.key) }
+            if let applied = answer["applied"] as? [String: Any] { safe["applied"] = applied.filter { ["model", "effort"].contains($0.key) } }
+            short["response"] = safe
+        }
+        tell(["type": "control_response", "response": short])
+    }
+
+    private func learn(_ reply: [String: Any], _ id: String) {
+        lock.lock()
+        var news = changes.remove(id) != nil
+        if id == asked {
+            asked = nil
+            if let answer = reply["response"] as? [String: Any], let models = answer["models"] {
+                facts = ["models": models, "agents": answer["agents"] ?? [], "commands": answer["commands"] ?? [],
+                         "account": (answer["account"] as? [String: Any] ?? [:]).filter { ["email", "organization", "subscriptionType"].contains($0.key) }]
+                mode = answer["current_permission_mode"] as? String ?? mode
+                news = true
+            }
+        }
+        let message = news ? setup : nil
+        lock.unlock()
+        if let message { tell(message) }
+    }
+
+    /// Call with the lock held.
+    private var setup: [String: Any]? { facts.map { $0.merging(["type": "bridge_setup", "mode": mode ?? NSNull()]) { $1 } } }
+
+    private func follow(_ line: Data) {
+        guard var row = parse(line) else { return }
+        if let new = row["permissionMode"] as? String {
+            lock.lock(); let changed = new != mode; mode = new; lock.unlock()
+            if changed { tell(["type": "system", "subtype": "status", "permissionMode": new]) }
+        }
+        if row["subtype"] as? String == "commands_changed", let commands = row["commands"] {
+            lock.lock(); facts?["commands"] = commands; lock.unlock()
+            tell(["type": "system", "subtype": "commands_changed", "commands": commands])
+        }
+        if row["subtype"] as? String == "background_tasks_changed" {
+            lock.lock(); background = row; lock.unlock()
+            return tell(row)
+        }
+        guard let id = row["task_id"] as? String else { return }
+        row["prompt"] = nil         // can be long, and nobody needs it
+        lock.lock()
+        switch row["subtype"] as? String {
+        case "task_started": tasks[id] = row
+        case "task_notification": tasks[id] = nil
+        case "task_updated":
+            let patch = row["patch"] as? [String: Any]
+            if let status = patch?["status"] as? String, status != "running", status != "pending" { tasks[id] = nil }
+            else if let moved = patch?["is_backgrounded"] as? Bool { tasks[id]?["is_backgrounded"] = moved }
+        default: break
+        }
+        lock.unlock()
+        tell(row)
     }
 
     private func setWorking(_ value: Bool) { lock.lock(); working = value; lock.unlock() }
@@ -170,10 +261,13 @@ final class Bridge {
         lock.lock()
         let old = app
         app = client; watching = false; queued = 0
-        let hello: [String: Any] = ["type": "bridge_hello", "working": working, "tasks": tasks.values.compactMap(parse), "pending": pending.values.compactMap(parse)]
+        let hello: [String: Any] = ["type": "bridge_hello", "working": working, "pending": pending.values.compactMap(parse), "setup": true, "usage": true,
+                                    "tasks": Array(tasks.values) + [background].compactMap { $0 }]
+        let more = [setup].compactMap { $0 }
         lock.unlock()
         if old >= 0 { shutdown(old, SHUT_RDWR) }
         tell(hello)
+        more.forEach(tell)
         Thread.detachNewThread { [self] in
             var lines = Lines()
             while let data = readSome(client) { lines.add(data).forEach(fromApp) }

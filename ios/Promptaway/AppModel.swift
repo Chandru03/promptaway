@@ -1,0 +1,312 @@
+import Network
+import SwiftUI
+
+struct Trouble: Error { let text: String }
+
+/// Everything the screens show.
+@MainActor @Observable
+final class AppModel {
+    static let new = "new"
+
+    @ObservationIgnored private let storage = Storage()
+    private(set) var pairing: Pairing?
+    private(set) var mac: MacState?
+    private(set) var online = false
+    private(set) var openId: String?
+    private(set) var talk = Conversation()
+    private(set) var loading = false
+    /// The open session's model, effort and mode, and the agents working in it.
+    private(set) var setup: Setup?
+    private(set) var agents: [Agent] = []
+    private(set) var unsent: [Unsent] = []
+    /// iOS is keeping the app off the local network.
+    private(set) var blocked = false
+    var link: PairLink?
+    /// A short message at the bottom of the screen.
+    var notice: String?
+    /// Half-written prompts, kept per session.
+    var typed: [String: String] = [:]
+    /// The person was asked about notifications, and said no.
+    private(set) var isSilent = false
+    /// The session list beside a conversation on a wide screen. Remembered between visits.
+    var listHidden = false { didSet { storage.listHidden = listHidden } }
+
+    @ObservationIgnored private var sending = false
+    @ObservationIgnored private var visit = 0
+    @ObservationIgnored private var updates: Task<Void, Never>?
+    @ObservationIgnored private var rest: Task<Void, Never>?
+    @ObservationIgnored private let network = NWPathMonitor()
+    @ObservationIgnored private let watch = Watch()
+    @ObservationIgnored private var lastAct = Date.distantPast
+
+    private var api: MacApi? { pairing.map { MacApi(host: $0.host, port: $0.port, token: $0.token) } }
+    var session: Session? { mac?.sessions.first { $0.id == openId } }
+
+    init() {
+        pairing = storage.pairing
+        unsent = storage.unsent
+        listHidden = storage.listHidden
+        network.pathUpdateHandler = { [weak self] path in
+            guard path.status == .satisfied else { return }
+            MainActor.assumeIsolated { self?.rest?.cancel() }
+        }
+        network.start(queue: .main)
+        watch.onOpen = { [weak self] id in self?.open(id) }
+    }
+
+    #if DEBUG
+    /// Made-up content for screenshots. Never connects.
+    init(demo: MacState, open: String?, items: [Item], online: Bool = true, setup: Setup? = nil, agents: [Agent] = []) {
+        self.setup = setup; self.agents = agents
+        mac = demo; openId = open; self.online = online
+        pairing = Pairing(host: "100.64.0.1", port: 4587, token: "")
+        talk = Conversation().loaded(items)
+    }
+    func setDemo(listHidden: Bool) { self.listHidden = listHidden }
+    func forgetDemo() { pairing = nil; mac = nil; online = false }
+    #endif
+
+    // MARK: Connection
+
+    /// Runs only while the app is on screen.
+    /// Root starts it again whenever the pairing or the open session changes.
+    func stayConnected(_ active: Bool) async {
+        guard active, let api else { online = false; return }
+        let id = openId
+        var attempt = 0
+        while !Task.isCancelled {
+            var first = true
+            do {
+                try await api.events(id == Self.new ? nil : id) { event in
+                    await self.receive(event, opening: first)
+                    first = false
+                }
+            } catch let refused as Refused where refused.status == 401 && !Task.isCancelled {
+                return forget("This phone was removed on your Mac. Pair it again to reconnect.")
+            } catch {}
+            if Task.isCancelled { return }
+            if !first { attempt = 0 }
+            online = false
+            blocked = await Reach.blocked(host: api.host, port: api.port)
+            if Task.isCancelled { return }
+            // Retry soon at first, then every 15 seconds, or at once when the network returns.
+            let wait = min(15, 0.6 * pow(2, Double(min(attempt, 5))))
+            let pause = Task { _ = try? await Task.sleep(for: .seconds(wait)) }
+            rest = pause
+            await withTaskCancellationHandler { await pause.value } onCancel: { pause.cancel() }
+            attempt += 1
+        }
+    }
+
+    private func receive(_ event: Event, opening: Bool) async {
+        guard !Task.isCancelled else { return }
+        if opening {
+            // Load after the stream opens, so nothing falls in between.
+            online = true; blocked = false
+            Task { await Watch.ask(); isSilent = await Watch.isSilent() }      // iOS shows its question only once
+            if let id = openId, id != Self.new { Task { await load(id) } }
+            flush()
+        }
+        switch event {
+        case .state(let state): if state != mac { mac = state }
+        case .items(let id, let items): if id == openId { await update { $0.added(items) } }
+        case .draft(let id, let reset, let text): if id == openId { await update { $0.drafted(reset: reset, text) } }
+        case .setup(let id, let new): if id == openId, new != setup { setup = new }
+        case .agents(let id, let new): if id == openId, new != agents { agents = new }
+        case .ping: break
+        }
+    }
+
+    // MARK: Out of sight
+
+    /// The app is about to go out of sight. iOS only grants more time while the app is still in front.
+    func leaving() {
+        guard let api, let mac, mac.isBusy || lastAct.timeIntervalSinceNow > -15 else { return }
+        watch.prepare(api, seen: mac.approvals.map(\.id))
+    }
+    func left() { watch.start() }
+    func returned() {
+        watch.stop()
+        Task { isSilent = await Watch.isSilent() }
+    }
+
+    /// One change at a time, in order, with the Markdown read away from the main thread.
+    private func update(_ change: @escaping @Sendable (Conversation) -> Conversation) async {
+        let before = updates, visit = visit
+        let task = Task {
+            await before?.value
+            guard visit == self.visit else { return }
+            let now = talk
+            let next = await Task.detached { change(now) }.value
+            if visit == self.visit { talk = next }
+        }
+        updates = task
+        await task.value
+    }
+
+    private func load(_ id: String) async {
+        guard let reply = await api?.messages(id), id == openId else { return }
+        switch reply {
+        case .ok(let json):
+            let items = Wire.items(json["items"])
+            await update { $0.loaded(items) }
+        case .refused(_, let message): notice = message
+        case .offline: return
+        }
+        if id == openId { loading = false }
+    }
+
+    // MARK: Navigation
+
+    func open(_ id: String?) {
+        guard id != openId else { return }
+        visit += 1
+        talk = Conversation()
+        setup = nil; agents = []
+        loading = id != nil && id != Self.new
+        openId = id
+    }
+
+    // MARK: Model, effort, mode and agents
+
+    /// Shows the choice at once, and takes it back if the Mac refuses. Returns what went wrong, or nothing.
+    func change(_ picks: Picks) async -> String? {
+        guard let id = openId, let before = setup, let api else { return nil }
+        let wanted = before.with(picks)
+        setup = wanted
+        let reply = await api.change(id, picks)
+        guard id == openId else { return nil }
+        switch reply {
+        case .ok(let json):
+            // A later choice may already be on its way. The Mac reports every change, so the last one wins.
+            if setup == wanted, let now = json["setup"] as? Wire.Object { setup = Wire.setup(now) }
+            return nil
+        case .refused(_, let message): if setup == wanted { setup = before }; return message
+        case .offline: if setup == wanted { setup = before }; return "Can’t reach your Mac right now."
+        }
+    }
+
+    /// What a new session in this folder would start with.
+    func setup(folder: String) async -> Setup? {
+        guard case .ok(let json)? = await api?.setup(folder: folder), let found = json["setup"] as? Wire.Object else { return nil }
+        return Wire.setup(found)
+    }
+
+    /// Plan usage, from the session's own login, or the Mac's without one. Nothing is kept on the phone.
+    func usage(_ session: String?, details: Bool) async -> Result<Usage, Trouble> {
+        switch await api?.usage(session, details: details) {
+        case .ok(let json): .success(Wire.usage(json["usage"] as? Wire.Object ?? [:]))
+        case .refused(_, let message): .failure(Trouble(text: message))
+        case .offline, nil: .failure(Trouble(text: "Can’t reach your Mac right now."))
+        }
+    }
+
+    /// Names an agent at the start of the half-written prompt.
+    func ask(agent: String) {
+        guard let id = openId else { return }
+        let half = (typed[id] ?? "").replacing(/^@agent-\S+\s*/, with: "")
+        typed[id] = "@agent-\(agent) \(half)"
+    }
+
+    // MARK: Prompts
+
+    func send(session: String?, folder: String? = nil, _ text: String, picks: Picks? = nil) {
+        save(unsent + [Unsent(session: session, folder: folder, text: text.trimmingCharacters(in: .whitespacesAndNewlines), picks: picks)])
+        if session == nil { open(Self.new) }
+        flush()
+    }
+
+    func retry(_ id: String) { save(unsent.map { var u = $0; if u.id == id { u.failed = nil }; return u }); flush() }
+    func discard(_ id: String) { save(unsent.filter { $0.id != id }) }
+    private func save(_ list: [Unsent]) { unsent = list; storage.unsent = list }
+
+    private func flush() {
+        if unsent.contains(where: { $0.failed == nil }) { lastAct = Date() }
+        guard !sending else { return }
+        sending = true
+        Task {
+            defer { sending = false }
+            while let next = unsent.first(where: { $0.failed == nil }), let api {
+                var body: Wire.Object = ["id": next.id, "text": next.text]
+                if let picks = next.picks { body.merge(picks.body) { $1 } }
+                let reply: Reply
+                if let session = next.session { reply = await api.prompt(session, body) } else { body["folder"] = next.folder ?? ""; reply = await api.start(body) }
+                switch reply {
+                case .ok(let json):
+                    guard let target = json["session"] as? String else { return }
+                    save(unsent.filter { $0.id != next.id })
+                    let from = next.session ?? Self.new
+                    if target != next.session, openId == from {
+                        if let half = typed.removeValue(forKey: from) { typed[target] = half }
+                        open(target)
+                    }
+                case .refused(_, let message): save(unsent.map { var u = $0; if u.id == next.id { u.failed = message }; return u })
+                case .offline: return
+                }
+            }
+        }
+    }
+
+    /// Closes a session where it's open on the Mac and carries on with the same conversation here. False if it failed.
+    func move(_ id: String, now: Bool) async -> Bool { await act { await $0.move(id, now: now) } }
+    func sendNow(_ id: String, _ prompt: String) { Task { await act { await $0.sendNow(id, prompt) } } }
+    func unqueue(_ id: String, _ prompt: String) { Task { await act { await $0.unqueue(id, prompt) } } }
+    func background(_ id: String) { Task { await act { await $0.background(id) } } }
+    func stop(_ id: String) { Task { await act { await $0.stop(id) } } }
+
+    /// False if it failed, so the buttons can be used again.
+    func answer(_ approval: Approval, allow: Bool, answers: [String: String]? = nil) async -> Bool {
+        var body: Wire.Object = ["allow": allow]
+        if let answers { body["answers"] = answers }
+        return await act { await $0.answer(approval.id, body) }
+    }
+
+    @discardableResult
+    private func act(_ call: (MacApi) async -> Reply) async -> Bool {
+        lastAct = Date()
+        guard let api else { return settled(nil) }
+        return settled(await call(api))
+    }
+
+    private func settled(_ reply: Reply?) -> Bool {
+        switch reply {
+        case .ok: return true
+        case .refused(_, let message): notice = message
+        case .offline, nil: notice = "Can’t reach your Mac right now."
+        }
+        return false
+    }
+
+    // MARK: Pairing
+
+    /// Returns what went wrong, or nothing.
+    func pair(_ link: PairLink, name: String) async -> String? {
+        if await Reach.blocked(host: link.host, port: link.port, patience: 12) {
+            return "Promptaway needs local network access to reach your Mac over Wi-Fi. Switch it on in Settings, under Apps, Promptaway. Tailscale works without it."
+        }
+        switch await MacApi(host: link.host, port: link.port, token: nil).pair(code: link.code, name: name) {
+        case .ok(let json):
+            guard let token = json["token"] as? String, !token.isEmpty else { return "Something went wrong. Try again." }
+            let new = Pairing(host: link.host, port: link.port, token: token)
+            storage.pairing = new
+            mac = nil
+            open(nil)
+            self.link = nil
+            pairing = new
+            return nil
+        case .refused(_, let message): return message
+        case .offline:
+            return PairLink.isTailscale(link.host) ? "Can’t reach your Mac. Check that Tailscale is on, and signed in to the same account, on both this phone and the Mac."
+                                                   : "Can’t reach your Mac. Check that this phone is on the same Wi-Fi, then try again."
+        }
+    }
+
+    func forget(_ message: String? = nil) {
+        storage.pairing = nil       // also clears unsent prompts
+        mac = nil; online = false; unsent = []; typed = [:]
+        watch.stop()
+        open(nil)
+        pairing = nil
+        if let message { notice = message }
+    }
+}

@@ -119,7 +119,7 @@ struct Popover: View {
             ForEach(model.approvals.prefix(2)) { ApprovalCard(approval: $0) }
             let sessions = model.openSessions
             if sessions.isEmpty {
-                Text(model.state.claudeFound ? "No Claude Code sessions are open. Start one and it will appear here." : "Claude Code wasn't found on this Mac. Install it, then reopen Promptaway.")
+                Text(model.state.claudeOutdated ? "Claude Code on this Mac is too old to list its sessions. Update it, then reopen Promptaway." : model.state.claudeFound ? "No Claude Code sessions are open. Start one and it will appear here." : "Claude Code wasn't found on this Mac. Install it, then reopen Promptaway.")
                     .font(.text).foregroundStyle(Theme.soft).fixedSize(horizontal: false, vertical: true)
             } else {
                 VStack(spacing: 10) {
@@ -294,7 +294,7 @@ struct SessionsPage: View {
             ForEach(model.approvals) { ApprovalCard(approval: $0).padding(.bottom, 8) }
             if model.state.editor != .notInstalled { EditorCard().padding(.bottom, 10) }
             if sessions.isEmpty {
-                Text("No Claude Code sessions are open. Start one and it will appear here.").font(.text).foregroundStyle(Theme.soft).frame(maxWidth: .infinity, alignment: .leading)
+                Text(model.state.claudeOutdated ? "Claude Code on this Mac is too old to list its sessions. Update it, then reopen Promptaway." : "No Claude Code sessions are open. Start one and it will appear here.").font(.text).foregroundStyle(Theme.soft).frame(maxWidth: .infinity, alignment: .leading)
             }
             ForEach(Array(sessions.enumerated()), id: \.element.id) { index, session in
                 SessionRow(session: session, showsActions: true).padding(.horizontal, 14).padding(.vertical, 10)

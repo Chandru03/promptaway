@@ -6,13 +6,11 @@ import Foundation
 final class SharedSession: Conversation {
     let pid: Int32
     var isWorking: Bool { stream.isWorking }
-    var canBackground: Bool { isWorking && !stream.foreground.isEmpty }
-    var hasBackground: Bool { stream.backgroundCount > 0 }
     var watching = false { didSet { if watching != oldValue { write(["type": "bridge_watch", "on": watching]) } } }
 
     private let descriptor: Int32
     private let source: DispatchSourceRead
-    private var stream: ClaudeStream!
+    private(set) var stream: ClaudeStream!
     private var closed = false
     private let onEvent: (ClaudeStream.Event) -> Void
 
@@ -42,7 +40,7 @@ final class SharedSession: Conversation {
         }
         self.pid = pid; self.descriptor = descriptor; self.onEvent = onEvent
         source = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: queue)
-        stream = ClaudeStream(write: { _ in }, onEvent: onEvent)
+        stream = ClaudeStream(queue: queue, write: { [weak self] in self?.write($0) }, onEvent: onEvent)
         source.setEventHandler { [weak self] in self?.readable() }
         source.setCancelHandler { close(descriptor) }
         source.resume()
@@ -75,6 +73,7 @@ final class SharedSession: Conversation {
         guard !closed else { return }
         closed = true
         source.cancel()
+        stream.ended()
     }
 
     private func readable() {

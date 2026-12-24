@@ -53,7 +53,7 @@ class Case:
             if row["type"] == "control_request": self.send({"type": "control_response", "response": {"subtype": "success", "request_id": row["request_id"], "response": {"behavior": "allow", "updatedInput": row["request"]["input"]}}})
     def send(self, row): self.process.stdin.write(json.dumps(row) + "\n"); self.process.stdin.flush()
     def type(self, text): self.send({"type": "user", "uuid": str(uuid.uuid4()), "session_id": "", "parent_tool_use_id": None, "message": {"role": "user", "content": text}})
-    def row(self): return next((s for s in (call("/api/state") or {}).get("sessions", []) if s["path"].endswith("/" + self.name)), {})
+    def row(self): return next((s for s in (call("/api/state") or {}).get("sessions", []) if s["path"] == self.folder), {})
     def post(self, what, body={}): return call(f"/api/sessions/{self.id}/{what}", body)
     def say(self, text): return self.post("prompt", {"id": str(uuid.uuid4()), "text": text}) == {"session": self.id}
     def said(self): return [i["text"].strip().lower() for i in (call(f"/api/sessions/{self.id}/messages") or {}).get("items", []) if i["kind"] == "assistant"]

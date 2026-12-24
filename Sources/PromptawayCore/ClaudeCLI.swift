@@ -10,6 +10,8 @@ public final class ClaudeCLI: @unchecked Sendable {
 
     private let work = DispatchQueue(label: "promptaway.cli", qos: .utility)
     public private(set) var binary: URL?
+    /// Claude is installed, but no copy of it can list sessions.
+    public private(set) var outdated = false
     private var environment: [String: String] = [:]
 
     public init() {}
@@ -30,11 +32,22 @@ public final class ClaudeCLI: @unchecked Sendable {
                 env[key] = ProcessInfo.processInfo.environment[key]
             }
             self.environment = env
-            let folders = ["\(home)/.local/bin"] + path.split(separator: ":").map(String.init) + ["/opt/homebrew/bin", "/usr/local/bin"]
-            self.binary = folders.map { URL(fileURLWithPath: $0).appendingPathComponent("claude") }
-                .first { FileManager.default.isExecutableFile(atPath: $0.path) }
+            // The same order as the person's terminal, then the usual places.
+            let folders = path.split(separator: ":").map(String.init) + ["\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"]
+            let installed = folders.map { URL(fileURLWithPath: $0).appendingPathComponent("claude") }
+                .filter { FileManager.default.isExecutableFile(atPath: $0.path) }
+            (self.binary, self.outdated) = Self.choose(installed) { Self.run($0, ["agents", "--json"], env: env, timeout: 15).flatMap(Self.parseList) != nil }
             done(self.binary)
         }
+    }
+
+    /// An old copy of Claude Code often stays behind after a new one is installed another way, and it can't list sessions.
+    /// Takes the first copy that can. If none can, takes the first one and says it's outdated.
+    public static func choose(_ installed: [URL], lists: (URL) -> Bool) -> (binary: URL?, outdated: Bool) {
+        var tried = Set<String>()
+        let copies = installed.filter { tried.insert($0.resolvingSymlinksInPath().path).inserted }
+        if let good = copies.first(where: lists) { return (good, false) }
+        return (copies.first, !copies.isEmpty)
     }
 
     /// `claude agents --json` is the documented way to read session state from outside.

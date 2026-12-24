@@ -164,10 +164,90 @@ check("closed sessions have their newest title", recent.first { $0.id == ids[0] 
 check("a session without a title uses its first prompt", recent.first { $0.id == ids[2] }?.title == "first words" && recent.first { $0.id == ids[2] }?.cwd == place.path)
 check("script sessions and moved folders are left out", recent.count == 2)
 
+// Model, effort, mode and agents
+let offers: [[String: Any]] = [
+    ["value": "default", "resolvedModel": "big-2[1m]", "displayName": "Default (recommended)", "description": "Big 2 · For hard work", "supportedEffortLevels": ["low", "high", "max"], "supportsAutoMode": true],
+    ["value": "big", "resolvedModel": "big-2[1m]", "displayName": "Big 2", "description": "For hard work", "supportedEffortLevels": ["low", "high"], "supportsAutoMode": true],
+    ["value": "small", "resolvedModel": "small-1", "displayName": "Small 1", "description": "Quick", "overflow": true]]
+var setup = Setup()
+setup.learn(models: offers, agents: [["name": "kit:kit-design", "description": "Looks at design. Then more."], ["name": "Explore", "description": "Searches"]])
+setup.apply(["model": "big-2", "effort": "high"]); setup.setMode("manual")
+check("models are named and listed once", setup.models.map(\.name) == ["Big 2", "Small 1"] && setup.models[0].detail == "Default. For hard work" && setup.models[1].older)
+check("the current model is recognised", setup.model == "default" && setup.effort == "high" && setup.mode == "default")
+check("agents are readable, plugins last", setup.agents.map(\.name) == ["Explore", "Kit design"] && setup.agents[1].detail == "Looks at design.")
+check("a model without effort or auto", setup.with(.init(model: "small", mode: "auto")).effort == nil && setup.with(.init(model: "small", mode: "auto")).mode == "default")
+check("only what's offered can be picked", setup.problem(with: .init(model: "huge")) != nil && setup.problem(with: .init(effort: "xhigh")) != nil && setup.problem(with: .init(model: "small", effort: "low")) != nil
+      && setup.problem(with: .init(model: "small", mode: "auto")) != nil && setup.problem(with: .init(model: "default", effort: "max", mode: "auto")) == nil)
+check("permissions can't be switched off", setup.problem(with: .init(mode: "bypassPermissions")) != nil && !setup.modes.contains { $0.id == "bypassPermissions" })
+setup.setMode("bypassPermissions")
+check("but the phone sees it when the Mac did", setup.modes.last?.id == "bypassPermissions" && setup.picks.mode == nil)
+
+setup.learn(commands: [["name": "raise-pr", "description": "Opens a pull request. Then more. (user)", "argumentHint": "[branch]"], ["name": "kit:demo", "description": "(kit) Records a demo", "aliases": ["demo"]],
+                       ["name": "clear", "description": "x"], ["name": "__inner", "description": "x"], ["description": "no name"]])
+check("skills are readable, and Mac-only commands are left out", setup.commands.map(\.name) == ["raise-pr", "kit:demo"] && setup.commands.map(\.detail) == ["Opens a pull request.", "Records a demo"] && setup.commands[0].hint == "[branch]")
+
+let noon = Date(timeIntervalSince1970: 1_800_000_000)
+let usage = Usage(["rate_limits": ["meter": ["warning": 75, "critical": 90], "limits": [
+    ["kind": "session", "group": "session", "percent": 28, "resets_at": "2027-01-15T10:00:00+00:00"], ["kind": "weekly_all", "group": "weekly", "percent": 80],
+    ["kind": "weekly_scoped", "group": "weekly", "percent": 95.5, "scope": ["model": ["display_name": "Big"]]], ["kind": "session", "percent": 50, "resets_at": "2020-01-01T00:00:00.123456+00:00"]]],
+    "behaviors": ["day": ["recommendations": [["title": "Do less", "pct": 40]], "skills": [["name": "a", "pct": 1], ["name": "b", "pct": 9]]], "week": ["behaviors": [["key": "cron", "pct": 7], ["key": "new", "pct": 9]]]]],
+    account: ["email": "e", "subscriptionType": "Max", "secret": "no"], now: noon)
+check("limits are named and rated", usage.limits.map(\.name) == ["Session (5 hours)", "Weekly (7 days)", "Weekly Big", "Session (5 hours)"] && usage.limits.map(\.level) == ["normal", "high", "full", "normal"])
+check("a limit that has reset starts at zero", usage.limits[0].resetsAt == 1_800_007_200 && usage.limits[3].percent == 0 && usage.limits[3].resetsAt == nil)
+check("only account details meant to be seen", usage.account.map(\.name) == ["Email", "Plan"])
+check("what used the plan", usage.day?.tips.first?.name == "Do less" && usage.day?.groups.first?.items.map(\.name) == ["/b", "/a"] && usage.week?.tips.map(\.percent) == [7])
+let older = Usage(["rate_limits": ["five_hour": ["utilization": 12]]], account: [:]), none = Usage(["rate_limits_available": false], account: [:])
+check("older and missing limits", older.limits.map(\.percent) == [12] && older.note == nil && none.limits.isEmpty && none.note != nil)
+
+var runs: [AgentRun] = []
+func task(_ kind: String, _ id: String, _ more: [String: Any]) -> Bool { AgentRun.follow(["subtype": kind, "task_id": id].merging(more) { $1 }, &runs, now: 5) }
+_ = task("task_started", "a", ["task_type": "local_agent", "subagent_type": "Explore", "description": "Look around"])
+_ = task("task_started", "b", ["task_type": "local_agent", "description": "Wait", "is_backgrounded": true])
+check("commands aren't agents", !task("task_started", "c", ["task_type": "local_bash"]) && runs.map(\.name) == ["Explore", "Agent"])
+_ = task("task_progress", "a", ["description": "Reading x", "usage": ["tool_uses": 3]])
+check("an agent's latest step", runs[0].doing == "Reading x" && runs[0].steps == 3)
+check("a stopped turn ends its agents, not background ones", AgentRun.settle(&runs) && runs.map(\.state) == ["stopped", "working"])
+check("an agent finishes once", task("task_notification", "b", ["status": "completed"]) && !task("task_updated", "b", ["patch": ["status": "completed"]]) && runs[1].state == "done")
+for n in 0..<9 { _ = task("task_started", "n\(n)", ["task_type": "local_agent"]); _ = task("task_notification", "n\(n)", ["status": "failed"]) }
+check("only the last few finished agents stay", runs.count == 6)
+
+do {
+    let work = DispatchQueue(label: "checks.stream")
+    var sent: [[String: Any]] = [], heard = 0, outcome: Result<Void, HubError>?
+    let stream = ClaudeStream(queue: work, write: { sent.append($0) }, onEvent: { if case .setup = $0 { heard += 1 } })
+    func say(_ row: [String: Any]) { stream.received(line(row) + Data([10])) }
+    func reply(_ kind: String, _ more: [String: Any]) { say(["type": "control_response", "response": ["subtype": kind, "request_id": sent.last?["request_id"] ?? ""].merging(more) { $1 }]) }
+    work.sync {
+        say(["type": "bridge_hello", "working": false])
+        check("a session from before this feature says what to do", stream.setup.note?.contains("Reload Window") == true && heard == 1)
+        say(["type": "bridge_setup", "models": offers, "agents": [], "mode": "plan"])
+        reply("success", ["response": ["applied": ["model": "small-1"]]])
+        check("a connected session is known", stream.setup.model == "small" && stream.setup.mode == "plan" && stream.setup.note == nil && heard == 2)
+        say(["type": "system", "subtype": "status", "permissionMode": "acceptEdits"])
+        check("a mode changed on the Mac is noticed", stream.setup.mode == "acceptEdits" && heard == 3)
+        say(["type": "system", "subtype": "commands_changed", "commands": [["name": "new-skill"]]])
+        check("a new skill is noticed", stream.setup.commands.map(\.name) == ["new-skill"] && heard == 4)
+        stream.change(.init(model: "default", effort: "low")) { outcome = $0 }
+        reply("success", [:])
+        check("changes go one at a time", (sent.last?["request"] as? [String: Any])?["subtype"] as? String == "apply_flag_settings" && outcome == nil)
+        reply("error", ["error": "no"]); reply("success", ["response": ["applied": ["model": "big-2[1m]"]]])
+        if case .failure? = outcome { check("a refusal is reported with the real state", stream.setup.model == "default") } else { check("a refusal is reported with the real state", false) }
+        outcome = nil
+        stream.change(.init(mode: "auto")) { outcome = $0 }
+        stream.ended()
+        if case .failure? = outcome {} else { check("a closed session doesn't leave the phone waiting", false) }
+    }
+}
+
 // Listing
 let listing = #"[{"sessionId":"4B2D7C1E-0000-4000-8000-000000000001","cwd":"/a","status":"busy","pid":7},{"sessionId":"../x","cwd":"/b"},{"cwd":"/c"}]"#
 check("listing keeps valid rows only", ClaudeCLI.parseList(Data(listing.utf8))?.map(\.pid) == [7])
 check("bad listing is an error, not an empty list", ClaudeCLI.parseList(Data("oops".utf8)) == nil)
+let old = URL(fileURLWithPath: "/old/claude"), new = URL(fileURLWithPath: "/new/claude")
+check("an old copy that can't list is skipped", ClaudeCLI.choose([old, new]) { $0 == new } == (new, false))
+check("the first copy that works wins", ClaudeCLI.choose([old, new]) { _ in true } == (old, false))
+check("only old copies are reported", ClaudeCLI.choose([old, new]) { _ in false } == (old, true))
+check("no copy isn't called old", ClaudeCLI.choose([]) { _ in true } == (nil, false))
 
 // Saved state
 let store = Store(folder: folder)

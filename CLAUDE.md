@@ -30,9 +30,11 @@ Code changes follow the person's normal instructions. Prefer a branch and a pull
 - Quick checks: `swift build && .build/debug/PromptawayChecks`
 - End to end: `python3 scripts/integration.py` (spends a little of the person's Claude plan)
 - Session sharing with a stand-in editor: `python3 scripts/shared_session.py`
+- Model, effort, mode and agents: `python3 scripts/settings.py`. It can run beside the sharing test.
 - Waiting prompts, and moving a session to the phone: `python3 scripts/queue_and_move.py`
 - Phone page: `python3 scripts/phone_ui.py`
 - Android: `cd android && ./gradlew :app:testDebugUnitTest :app:assembleRelease` with JDK 17. The debug build installs beside the real app as "Promptaway test".
+- iPhone: `./scripts/install-ios.sh [Debug|Release]` builds and installs on the connected iPhone. Needs Xcode. `./scripts/ios_checks.sh` checks its logic and networking on the Mac in seconds. `./scripts/ios_screens.sh` draws its screens to `dist/ios-screens`. Neither needs a phone or simulator.
 - Mac screens as images: `./scripts/snapshots.sh`
 - Restart the installed copy after a build, if "Comes back by itself" is on: `launchctl kickstart -k gui/$(id -u)/com.promptaway.mac.agent`
 
@@ -43,6 +45,7 @@ XCTest and Swift Testing need full Xcode, so checks are a plain executable for n
 - `Sources/PromptawayCore`: everything except the interface. `Hub` owns all state on one serial queue. `Runner` is one `claude` process. `Transcript` is the only place that knows the conversation file format. `API` and `HTTPServer` serve phones.
 - `Sources/PromptawayBridge`: started by VS Code, once per conversation. `SharedSession` is the app's end of it, and `EditorSetup` edits VS Code's setting.
 - `android/`: the Android app. `AppModel.kt` holds the state, and `Conversation.kt` is a pure reducer.
+- `ios/`: the iPhone and iPad app in SwiftUI. Files mirror the Android ones by name, so change both together. `Reach.swift` works out why the Mac is out of reach.
 - `Sources/Promptaway`: the SwiftUI menu bar app. Colours and motion are in `Theme.swift`.
 - `web/`: the phone page. Plain HTML, CSS and JavaScript with no build step. Colours match `Theme.swift`.
 

@@ -40,6 +40,7 @@ public struct SessionInfo: Codable, Identifiable, Equatable, Sendable {
     public var closed = false            // not running, but a prompt opens the same conversation again
     public var note: String?             // why this very session can't be prompted, in words for the person
     public var needsReload = false       // reloading its VS Code window would connect it
+    public var agents = 0                // agents working in it right now
     public var move: Move?
     public var queue: [QueuedPrompt] = []
     public var canBackground = false     // a command is running that can move to the background

@@ -22,7 +22,10 @@ The Mac's QR code holds `http://<address>:4587/pair#pair=<code>`. A code works o
 | `GET /api/screen?width=<px>&acks=1` | | The Mac's screen as H.264, with taps and keys sent back on the same connection. See below. |
 | `POST /api/unlock` | `{"password"}` | `{"ok": true}`. Types the password at the Mac's lock screen and presses Return. Only through Tailscale or from the Mac itself, only while the screen is locked (`409` otherwise), at most 5 times a minute. Never stored. |
 | `GET /api/sessions/<id>/messages` | | `{"items": [...]}`, the most recent 80 |
-| `POST /api/sessions` | `{"id", "folder", "text"}` | `{"session"}`. `folder` must be a `path` from the state. |
+| `POST /api/sessions` | `{"id", "folder", "text", "model"?, "effort"?, "mode"?}` | `{"session"}`. `folder` must be a `path` from the state. |
+| `GET /api/setup?folder=<path>` | | `{"setup"}`: what a new session there would start with |
+| `GET /api/usage?session=<id>&details=1` | | `{"usage"}`: how much of the plan is used. Both parts are optional. Without `session` it's for the Mac's own login. Ask without `details` first: that takes under a second, and with it several. |
+| `POST /api/sessions/<id>/setup` | `{"model"?, "effort"?, "mode"?}` | `{"setup"}` after the change. Works while Claude is working, and for a session that isn't running. `400` or `409` with a reason if it can't be done. |
 | `POST /api/sessions/<id>/prompt` | `{"id", "text", "copy"?}` | `{"session"}`. `409` if `promptMode` is `copy` and `copy` isn't `true`. With it, the prompt starts a copy and the **new id** is returned. While Claude works, the prompt joins `queue` instead. |
 | `POST /api/sessions/<id>/stop` | `{}` | `{"ok": true}`. Also holds waiting prompts |
 | `POST /api/sessions/<id>/move` | `{"now"?}` | `{"ok": true}`. Closes the session where it's open, then prompts work here. While Claude works it waits for the turn to end, unless `now` is `true` |
@@ -38,7 +41,8 @@ The Mac's QR code holds `http://<address>:4587/pair#pair=<code>`. A code works o
 - `editorConnected`: VS Code shares the sessions it starts
 - `locked`: the Mac's screen is locked
 - `readiness`: `awake`, `power`, `restart`, `reachable`
-- `sessions[]`: `id`, `title`, `project`, `path`, `status`, `promptMode`, `startedFromPhone`, `updatedAt`, `error`, `closed`, `note`, `needsReload`, `move`, `queue[]`, `canBackground`
+- `sessions[]`: `id`, `title`, `project`, `path`, `status`, `promptMode`, `startedFromPhone`, `updatedAt`, `error`, `closed`, `note`, `needsReload`, `agents`, `move`, `queue[]`, `canBackground`
+  - `agents`: how many agents are working in it right now
   - `closed`: not running on the Mac. A prompt opens the same conversation again, with the same id.
   - `note`: why this session can't be prompted, written for the person. Show it as it is when `promptMode` is `copy` or `blocked`, and don't guess a reason.
   - `move`: only for a session that can't be prompted yet. `ready` (idle, can move at once), `busy` (mid-turn: offer to wait, or to stop it), `pending` (moves when the turn ends, and prompts wait)
@@ -46,7 +50,7 @@ The Mac's QR code holds `http://<address>:4587/pair#pair=<code>`. A code works o
   - `canBackground`: a command is running that can move to the background
   - `needsReload`: reloading its VS Code window would connect it
   - `status`: `needsYou`, `working`, `waitingAtMac`, `idle`
-  - `promptMode`: `direct` (prompts go into this very session, also when VS Code has it open), `copy` (not connected: show it read-only, and continue in a copy only if the person asks), `blocked` (not connected, and busy on the Mac)
+  - `promptMode`: `direct` (prompts go into this very session, also when VS Code has it open), `copy` (not connected: show no text field, and offer what `move` says), `blocked` (not connected, and busy on the Mac)
 - `approvals[]`: `id`, `sessionId`, `sessionTitle`, `project`, `tool`, `summary`, `detail`, `questions`, `createdAt`
   - With `questions`, send `answers` as a map from question text to answer.
 
@@ -55,6 +59,8 @@ Each event is JSON with a `type`:
 - `state`: the full state, sent on connecting and after every change
 - `items`: new messages for the open session. Ignore ids you already have.
 - `draft`: live text for the open session. `reset` starts a new piece. Drop the draft when an `assistant` item arrives, and ignore more text until the next `reset`.
+- `setup`: the open session's settings, sent on connecting and after every change, also one made in VS Code
+- `agents`: the open session's agents, as a full list each time
 - `ping`: every 15 seconds. Reconnect if nothing arrives for 35 seconds.
 
 With `quiet=1` only `state` comes, and only when an agent starts, stops or needs someone. Closed sessions, times, paths, prompt texts and the text of requests are left out, so use it for notifications and never to show a request. The ping comes every 2 minutes: reconnect after 150 quiet seconds. It causes no extra work on the Mac.
@@ -66,6 +72,28 @@ Open the event stream first and load messages after its first event. That way no
 - **Down:** frames, each a 4-byte length, 1 byte flags (1 key frame, 2 notice as JSON), 8-byte capture time in ms, 2-byte width and height, then H.264 in Annex B. Key frames carry SPS and PPS. Big-endian.
 - **Sound:** with `audio=1`, flags 4 carry one Opus packet each, 20 ms of 48 kHz stereo at 128 kbit/s, using the standard 312 samples of delay. Send `{"t":"audio","on":false}` to stop it. The Mac doesn't drop sound to make room for video, so a player should buffer about 100 ms to ride out the network, as Android's `SoundBuffer` does.
 - **Up:** one line of JSON per action, as described in `Sources/PromptawayCore/InputControl.swift`. With `acks=1`, send `{"t":"ack","c":<capture time>}` for each frame shown, and the Mac sends a new frame only while few are on their way.
+
+## Setup
+The Mac writes the names, and offers only what this session's own Claude has. Never keep a list of models in an app.
+- `models[]`: `id`, `name`, `detail`, `efforts` (ids, empty if it has no effort setting), `auto` (can use the mode `auto`), `older` (show these behind a button)
+- `efforts[]`, `modes[]`, `agents[]`: `id`, `name`, `detail`
+- `commands[]`: `name`, `detail`, `hint` (what may follow it, can be empty), `aliases`. The person's skills and Claude's commands. To use one, start a prompt with `/<name>`. It can still be filled when `note` is present.
+- `model`, `effort`, `mode`: the ids in use. `model` can be a name that isn't in the list.
+- `note`: if present, nothing can be changed. Show it as it is.
+
+Skipping permissions can't be chosen from a phone. If it was chosen on the Mac, it's in `modes` so it can be shown.
+
+To use an agent, start a prompt with `@agent-<id>`.
+
+## Usage
+Open a window with this when the person chooses or sends `/usage`, `/cost` or `/stats`, and don't send that as a prompt. Don't keep it on the phone.
+- `account[]`: `name`, `value`
+- `limits[]`: `name`, `percent`, `resetsAt`, `level` (`normal`, `high`, `full`)
+- `note`: why there are no limits
+- `day`, `week`: only with `details`. `tips[]` and `groups[].items[]` have `name`, `detail` and `percent`.
+
+## Agents
+`id`, `name`, `task`, `doing` (its latest step), `steps`, `state` (`working`, `done`, `failed`, `stopped`), `startedAt`. The last six finished ones stay in the list.
 
 ## Messages
 `id`, `kind` (`user`, `assistant`, `tool`, `result`, `note`), `text`, `tool`, `toolId`, `failed`, `time`. A `result` belongs to the `tool` with the same `toolId`.

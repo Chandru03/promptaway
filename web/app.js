@@ -173,7 +173,10 @@ async function load(id) {
   if (mine !== loadId || id !== current || result.offline) return;
   if (result.error) { toast(result.error); return; }
   const live = items;
-  items = result.items; merge(live);
+  // The Mac sends only the latest messages. Older ones we had stay above, and ones that arrived meanwhile stay below.
+  const known = new Set(result.items.map((i) => i.id)), meet = live.findIndex((i) => known.has(i.id)), end = result.items.at(-1)?.time || '';
+  items = (meet < 0 ? [] : live.slice(0, meet)).concat(result.items);
+  merge(meet < 0 ? live.filter((i) => (i.time || '~') >= end) : live.slice(meet));
   renderLog(true);
 }
 function merge(more) {
@@ -393,8 +396,8 @@ function gate() {
     if (result.error) { go.disabled = false; if (!result.offline) history.replaceState(null, '', '/'); toast(result.error); return; }
     history.replaceState(null, '', '/'); $('gate').hidden = true; probe();
   } }, 'Pair phone');
-  // On Android the app can take over, and it's the better place to be.
-  const app = /Android/.test(navigator.userAgent) && el('a', { class: 'button main', href: `promptaway://pair?link=${encodeURIComponent(location.href)}` }, 'Open in the app');
+  // On a phone with the app, it can take over, and it's the better place to be.
+  const app = /Android|iPhone|iPad/.test(navigator.userAgent) && el('a', { class: 'button main', href: `promptaway://pair?link=${encodeURIComponent(location.href)}` }, 'Open in the app');
   if (app) go.className = 'button';
   $('gate').replaceChildren(panes({ awake: true, power: true, restart: true, reachable: true }), el('h1', {}, 'Pair this phone'),
     el('p', {}, 'This phone will be able to read your Claude Code sessions and run prompts on your Mac. You can remove it on the Mac at any time.'), ...[app, name, go].filter(Boolean));
