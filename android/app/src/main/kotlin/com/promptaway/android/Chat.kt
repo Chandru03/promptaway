@@ -53,6 +53,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -76,7 +79,9 @@ import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -321,8 +326,15 @@ private fun QuestionFields(question: Question, last: Boolean, onSend: () -> Unit
 private fun Composer(model: AppModel, id: String, session: Session?) {
     val p = palette
     val text = model.typed[id].orEmpty()
+    var usage by remember(id) { mutableStateOf(false) }
+    if (usage) UsageSheet(model, id) { usage = false }
     // No text field where nothing can be sent.
     if (session != null && session.mode != PromptMode.Direct) return MoveHere(model, session)
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    fun showUsage() { keyboard?.hide(); usage = true }
+    val setup = if (session == null) null else model.setup
+    val skills = setup?.matches(text).orEmpty()
     val working = session?.status == Status.Working || session?.status == Status.NeedsYou
     val waiting = session?.queue.orEmpty()
     val hint = when {
@@ -338,28 +350,39 @@ private fun Composer(model: AppModel, id: String, session: Session?) {
         if (!canSend) return
         if (pushes) return model.sendNow(id, waiting.first().id)
         model.typed.remove(id)
+        if (Setup.isUsage(text)) return showUsage()
         model.send(id, null, text)
     }
     Column(Modifier.padding(12.dp, 4.dp, 12.dp, 10.dp), Arrangement.spacedBy(8.dp)) {
-        if (hint != null) Text(hint, Modifier.padding(horizontal = 12.dp), color = p.soft, style = MaterialTheme.typography.bodySmall)
+        if (skills.isNotEmpty()) Skills(skills) { name ->
+            val isUsage = Setup.isUsage(name)
+            model.typed[id] = Setup.replace(text, if (isUsage) "" else "$name ")
+            if (isUsage) showUsage() else focus.requestFocus()
+        } else if (hint != null) Text(hint, Modifier.padding(horizontal = 12.dp), color = p.soft, style = MaterialTheme.typography.bodySmall)
         AnimatedVisibility(session?.canBackground == true, enter = fadeIn(), exit = fadeOut()) {
             Pressable({ model.background(id) }, p.low, p.ink, Modifier.heightIn(min = 48.dp)) {
                 Icon(painterResource(R.drawable.below), null, Modifier.padding(start = 14.dp).size(20.dp))
                 Text("Run in background", Modifier.padding(start = 8.dp, end = 18.dp), style = MaterialTheme.typography.labelLarge)
             }
         }
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(p.low).padding(4.dp), Arrangement.spacedBy(6.dp), Alignment.Bottom) {
-            Box(Modifier.weight(1f).heightIn(min = 48.dp).padding(16.dp, 12.dp, 4.dp, 12.dp), Alignment.CenterStart) {
-                if (text.isEmpty()) Text(if (working) "Queue a prompt" else "Ask Claude", color = p.soft)
-                BasicTextField(text, { model.typed[id] = it }, Modifier.fillMaxWidth().semantics { contentDescription = "Prompt" }.onPreviewKeyEvent {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(p.low).padding(4.dp).animateContentSize()) {
+            Box(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(16.dp, 12.dp, 16.dp, 8.dp), Alignment.CenterStart) {
+                if (text.isEmpty()) Text(if (working) "Queue a prompt" else if (session != null && setup?.commands?.isNotEmpty() == true) "Ask Claude, or type / for skills" else "Ask Claude", color = p.soft)
+                // A skill or an agent chosen from a list changes the text from outside. Then the cursor goes to the end, ready to type on.
+                var field by remember(id) { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
+                if (field.text != text) field = TextFieldValue(text, TextRange(text.length))
+                BasicTextField(field, { field = it; model.typed[id] = it.text }, Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "Prompt" }.onPreviewKeyEvent {
                     if (it.key == Key.Enter && it.isCtrlPressed) { if (it.type == KeyEventType.KeyDown) send(); true } else false
                 }, textStyle = MaterialTheme.typography.bodyLarge.copy(color = p.ink), cursorBrush = SolidColor(p.dusk), maxLines = 7)
             }
-            AnimatedVisibility(working, enter = fadeIn(), exit = fadeOut()) {
-                Pressable({ model.stop(id) }, p.high, p.ink, Modifier.size(48.dp)) { Icon(painterResource(R.drawable.stop), "Stop Claude", Modifier.size(22.dp)) }
-            }
-            Pressable(::send, p.dusk, p.onDusk, Modifier.size(48.dp), enabled = canSend) {
-                Icon(painterResource(R.drawable.send), if (pushes) "Send waiting prompt now" else if (working) "Queue prompt" else "Send prompt", Modifier.size(22.dp))
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+                SetupChips(setup, model.agents, Modifier.weight(1f), onAgent = { model.ask(it); focus.requestFocus() }) { model.change(it) }
+                AnimatedVisibility(working, enter = fadeIn(), exit = fadeOut()) {
+                    Pressable({ model.stop(id) }, p.high, p.ink, Modifier.size(48.dp)) { Icon(painterResource(R.drawable.stop), "Stop Claude", Modifier.size(22.dp)) }
+                }
+                Pressable(::send, p.dusk, p.onDusk, Modifier.size(48.dp), enabled = canSend) {
+                    Icon(painterResource(R.drawable.send), if (pushes) "Send waiting prompt now" else if (working) "Queue prompt" else "Send prompt", Modifier.size(22.dp))
+                }
             }
         }
     }

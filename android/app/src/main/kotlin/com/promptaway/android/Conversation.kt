@@ -14,8 +14,23 @@ import androidx.compose.runtime.Immutable
 class Conversation private constructor(private val items: List<Item>, private val draft: String, private val draftOpen: Boolean, val rows: List<Line>) {
     constructor() : this(emptyList(), "", false, emptyList())
 
-    /** Messages just loaded, plus any that arrived live in the meantime. */
-    fun loaded(recent: List<Item>): Conversation = with(recent + items.filter { live -> recent.none { it.id == live.id } }, draft, draftOpen)
+    /** The Mac sends only the latest messages. Ones we already had from before those stay above, and ones that arrived live in the meantime stay below. */
+    fun loaded(recent: List<Item>): Conversation {
+        val known = recent.mapTo(HashSet()) { it.id }
+        val meet = items.indexOfFirst { it.id in known }
+        val older: List<Item>
+        val newer: List<Item>
+        if (meet >= 0) {
+            older = items.subList(0, meet)
+            newer = items.subList(meet, items.size).filter { it.id !in known }
+        } else {
+            // Nothing in common, so there may be a gap. Keep only what's newer than the loaded messages.
+            older = emptyList()
+            val end = recent.lastOrNull()?.time.orEmpty()
+            newer = items.filter { (it.time ?: "~") >= end }       // "~" sorts after any date
+        }
+        return with((older + recent + newer).takeLast(400), draft, draftOpen)
+    }
 
     fun added(more: List<Item>): Conversation {
         val known = items.mapTo(HashSet()) { it.id }

@@ -299,4 +299,99 @@ class LogicTest {
         SoundBuffer.fade(negative, up = false)
         assertEquals(-1000, sample(negative, 0))
     }
+
+    // The same checks as ios/Checks/main.swift, so both phones behave alike.
+
+    private fun at(n: Int) = Item("$n", "assistant", "m$n", time = "2026-01-01T00:%02d:00.000Z".format(n))
+    private fun ids(talk: Conversation) = talk.rows.map { it.key }
+
+    @Test fun comingBackKeepsOlderMessagesAbove() {
+        assertEquals((1..8).map { "$it" }, ids(Conversation().loaded((1..5).map(::at)).loaded((4..8).map(::at))))
+    }
+
+    @Test fun liveMessagesStayBelow() {
+        assertEquals((1..9).map { "$it" }, ids(Conversation().loaded((1..5).map(::at)).added(listOf(at(9))).loaded((4..8).map(::at))))
+    }
+
+    @Test fun afterALongTimeAwayNoGapAndNoOldMessagesAtTheEnd() {
+        assertEquals((20..30).map { "$it" }, ids(Conversation().loaded((1..3).map(::at)).added(listOf(at(30))).loaded((20..29).map(::at))))
+    }
+
+    private val offered = Wire.setup(JSONObject("""
+        {"models":[{"id":"big","name":"Big 2","detail":"d","efforts":["low","high"],"auto":true,"older":false},{"id":"small","name":"Small 1","efforts":[]}],
+        "efforts":[{"id":"low","name":"Low"},{"id":"high","name":"High"},{"id":"max","name":"Max"}],"modes":[{"id":"default","name":"Manual"},{"id":"auto","name":"Auto"}],
+        "agents":[{"id":"Explore","name":"Explore","detail":"Searches"}],"model":"big","effort":"low","mode":"auto"}"""))
+
+    @Test fun settingsAreNamed() {
+        assertEquals("Big 2", offered.modelName); assertEquals("Low", offered.effortName); assertEquals("Auto", offered.modeName)
+        assertEquals(listOf("Explore"), offered.agents.map { it.id })
+    }
+
+    @Test fun onlyWhatTheModelCanDoIsOffered() {
+        assertEquals(listOf("low", "high"), offered.usableEfforts.map { it.id })
+        assertTrue(offered.with(Picks(model = "small")).usableEfforts.isEmpty())
+    }
+
+    @Test fun changingTheModelFixesWhatNoLongerFits() {
+        assertEquals("default", offered.with(Picks(model = "small")).mode)
+        assertNull(offered.with(Picks(model = "small")).effort)
+        assertEquals("auto", offered.with(Picks(effort = "high")).mode)
+    }
+
+    @Test fun picksAddUpAndLeaveTheRestOut() {
+        assertEquals(Picks(model = "a", mode = "plan"), Picks(model = "a").adding(Picks(mode = "plan")))
+        assertEquals(1, Picks(mode = "plan").json().length())
+    }
+
+    private fun command(name: String, aliases: List<String> = emptyList()) = Setup.Command(name, aliases = aliases)
+    private val skilled = Setup(commands = listOf(command("store-prep"), command("kit:raise-pr", listOf("raise-pr")), command("price-feed"), command("raise")))
+    private fun found(text: String) = skilled.matches(text).map { it.name }
+
+    @Test fun aSlashListsEverySkill() {
+        assertEquals(4, found("/").size); assertTrue(found("").isEmpty()); assertTrue(found("a/ra").isEmpty())
+    }
+
+    @Test fun skillsAreRankedAndCanFollowOtherWords() {
+        assertEquals(listOf("kit:raise-pr", "raise"), found("please /ra"))
+        assertEquals(listOf("price-feed", "store-prep", "kit:raise-pr"), found("/pr"))
+        assertEquals("please /raise ", Setup.replace("please /ra", "/raise "))
+        assertEquals("", Setup.replace("/", ""))
+    }
+
+    @Test fun usageOpensAWindow() {
+        assertTrue(Setup.isUsage(" /Usage ")); assertTrue(Setup.isUsage("/cost"))
+        assertFalse(Setup.isUsage("/usage now")); assertFalse(Setup.isUsage("/usage-credits"))
+    }
+
+    @Test fun usageIsRead() {
+        val used = Wire.usage(JSONObject("""{"limits":[{"name":"Session","percent":28,"resetsAt":5.0,"level":"normal"},{"name":"Weekly","percent":91.5,"level":"full"}],"week":{"tips":[{"name":"t","percent":3}],"groups":[]}}"""))
+        assertEquals(listOf(false, true), used.limits.map { it.high })
+        assertEquals(28.0, used.limits[0].percent, 0.0); assertEquals(5.0, used.limits[0].resetsAt); assertNull(used.limits[1].resetsAt)
+        assertNull(used.day); assertEquals(1, used.week?.tips?.size)
+        assertTrue(Wire.usage(JSONObject()).limits.isEmpty())
+    }
+
+    @Test fun skillsAreRead() {
+        val setup = Wire.setup(JSONObject("""{"commands":[{"name":"a","detail":"d","hint":"[x]","aliases":["b"]},{"detail":"no name"}]}"""))
+        assertEquals(listOf(Setup.Command("a", "d", "[x]", listOf("b"))), setup.commands)
+    }
+
+    @Test fun missingSettingsDontBreakIt() {
+        assertEquals("Mode", Wire.setup(JSONObject()).modeName)
+        assertEquals("raw-name", Wire.setup(JSONObject("""{"model":"raw-name"}""")).modelName)
+    }
+
+    @Test fun agentsAreRead() {
+        val event = Wire.event("""{"type":"agents","session":"s","agents":[{"id":"1","name":"Explore","task":"Look","steps":2,"state":"working"},{"id":"2","state":"new"}]}""") as Event.Agents
+        assertEquals("s", event.session)
+        assertEquals(listOf(Agent.State.Working, Agent.State.Done), event.agents.map { it.state })
+        assertEquals(2, event.agents[0].steps)
+        val setup = Wire.event("""{"type":"setup","session":"s","setup":{"model":"big"}}""") as Event.SetupChanged
+        assertEquals("big", setup.setup.model)
+    }
+
+    @Test fun sessionsCountTheirAgents() {
+        val state = Wire.state(JSONObject("""{"sessions":[{"id":"a","agents":2},{"id":"b"}]}"""))
+        assertEquals(listOf(2, 0), state.sessions.map { it.agents })
+    }
 }

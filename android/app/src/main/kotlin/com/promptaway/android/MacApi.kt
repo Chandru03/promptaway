@@ -34,11 +34,12 @@ class MacApi(private val host: String, private val port: Int, private val token:
     /** The Mac's screen, with taps and keys going back the other way. See ScreenShare.swift on the Mac for the format. */
     fun screenLink(width: Int) = ScreenLink(host, port, token.orEmpty(), width)
 
-    suspend fun get(path: String) = call(path, null)
+    /** [timeout] is for answers that take long, such as plan usage, which asks Claude. */
+    suspend fun get(path: String, timeout: Int = 20_000) = call(path, null, timeout)
     suspend fun post(path: String, body: JSONObject) = call(path, body)
 
-    private suspend fun call(path: String, body: JSONObject?): Reply = withContext(Dispatchers.IO) {
-        val connection = open(path)
+    private suspend fun call(path: String, body: JSONObject?, timeout: Int = 20_000): Reply = withContext(Dispatchers.IO) {
+        val connection = open(path).apply { readTimeout = timeout }
         try {
             if (body != null) {
                 val bytes = body.toString().toByteArray()

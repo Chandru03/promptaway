@@ -53,6 +53,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,7 +68,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -114,7 +117,7 @@ fun Home(model: AppModel, modifier: Modifier, twoPane: Boolean, onHide: (() -> U
             Text("New session", Modifier.padding(start = 10.dp, end = 22.dp), style = MaterialTheme.typography.labelLarge)
         }
     }
-    if (starting && mac != null) NewSession(mac.sessions.map { it.path }.distinct(), { starting = false }) { folder, text -> starting = false; model.send(null, folder, text) }
+    if (starting && mac != null) NewSession(model, mac.sessions.map { it.path }.distinct(), { starting = false }) { folder, text, picks -> starting = false; model.send(null, folder, text, picks) }
 }
 
 @Composable
@@ -124,6 +127,8 @@ private fun Header(model: AppModel, onHide: (() -> Unit)?) {
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
     var leaving by remember { mutableStateOf(false) }
+    var usage by remember { mutableStateOf(false) }
+    if (usage) UsageSheet(model, null) { usage = false }
     Row(Modifier.fillMaxWidth().padding(4.dp, 8.dp, 0.dp, 4.dp), Arrangement.spacedBy(if (onHide == null) 16.dp else 12.dp), Alignment.CenterVertically) {
         LitWindow(ready, model.online, if (onHide == null) 60.dp else 48.dp)
         Column(Modifier.weight(1f)) {
@@ -141,6 +146,7 @@ private fun Header(model: AppModel, onHide: (() -> Unit)?) {
         Box {
             IconButton({ menu = true }) { Icon(painterResource(R.drawable.more), "More") }
             DropdownMenu(menu, { menu = false }) {
+                DropdownMenuItem({ Text("Plan usage") }, { menu = false; usage = true })
                 if (!Watch.allowed(context)) DropdownMenuItem({ Text("Turn on notifications") }, {
                     menu = false
                     // Android shows its own question only once or twice. After that, only its settings can change it.
@@ -173,6 +179,8 @@ private fun SessionRow(session: Session, first: Boolean, last: Boolean, chosen: 
                 session.project + when {
                     session.status == Status.WaitingAtMac -> ", waiting for an answer on your Mac"
                     session.status == Status.NeedsYou -> ", waiting for your answer"
+                    session.agents == 1 -> ", 1 agent working"
+                    session.agents > 1 -> ", ${session.agents} agents working"
                     session.fromPhone -> ", started from your phone"
                     else -> ""
                 }, color = quiet, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
@@ -198,13 +206,25 @@ fun Inbox(model: AppModel) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun NewSession(folders: List<String>, onClose: () -> Unit, onStart: (String, String) -> Unit) {
+private fun NewSession(model: AppModel, folders: List<String>, onClose: () -> Unit, onStart: (String, String, Picks?) -> Unit) {
     var folder by rememberSaveable { mutableStateOf(folders.first()) }
     var text by rememberSaveable { mutableStateOf("") }
+    var setup by remember { mutableStateOf<Setup?>(null) }
+    var picks by remember { mutableStateOf(Picks()) }
+    LaunchedEffect(folder) {
+        val found = model.setupFor(folder)
+        setup = found
+        // Another project can offer something else.
+        val wanted = picks.model
+        if (wanted != null && found?.models?.none { it.id == wanted } != false) picks = Picks(mode = picks.mode)
+    }
     ModalBottomSheet(onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = palette.surface) {
         Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 20.dp).imePadding(), Arrangement.spacedBy(12.dp)) {
             Text("New session", style = MaterialTheme.typography.headlineSmall)
-            Column(Modifier.weight(1f, fill = false).heightIn(max = 220.dp).clip(RoundedCornerShape(20.dp)).background(palette.low).verticalScroll(rememberScrollState())) {
+            // Skills take the place of the projects while one is being chosen, so the keyboard leaves room for them.
+            val skills = setup?.matches(text).orEmpty().filter { !Setup.isUsage("/${it.name}") }      // that's in the main menu
+            if (skills.isNotEmpty()) Skills(skills) { text = Setup.replace(text, "$it ") }
+            else Column(Modifier.weight(1f, fill = false).heightIn(max = 220.dp).clip(RoundedCornerShape(20.dp)).background(palette.low).verticalScroll(rememberScrollState())) {
                 folders.forEach { path ->
                     Row(Modifier.fillMaxWidth().clickable { folder = path }.heightIn(min = 52.dp).padding(horizontal = 14.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                         RadioButton(folder == path, null)
@@ -216,14 +236,19 @@ private fun NewSession(folders: List<String>, onClose: () -> Unit, onStart: (Str
                 }
             }
             Field(text, { text = it }, "What should Claude do?", Modifier.fillMaxWidth(), lines = 3)
-            Pill("Start session", Modifier.fillMaxWidth(), Tone.Main, text.isNotBlank()) { onStart(folder, text) }
+            // The room is kept while the Mac looks, so nothing jumps.
+            SetupChips(setup?.with(picks), null, Modifier.heightIn(min = 40.dp)) { picks = picks.adding(it); null }
+            Pill("Start session", Modifier.fillMaxWidth(), Tone.Main, text.isNotBlank()) { onStart(folder, text, picks.takeIf { !it.isEmpty }) }
         }
     }
 }
 
 @Composable
 fun Field(value: String, onChange: (String) -> Unit, hint: String, modifier: Modifier = Modifier, lines: Int = 1) {
-    TextField(value, onChange, modifier, placeholder = { Text(hint) }, minLines = lines, maxLines = if (lines == 1) 1 else 8, singleLine = lines == 1, shape = RoundedCornerShape(18.dp),
+    // Text changed from outside, such as a skill chosen from a list, puts the cursor at the end.
+    var field by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+    if (field.text != value) field = TextFieldValue(value, TextRange(value.length))
+    TextField(field, { field = it; if (it.text != value) onChange(it.text) }, modifier, placeholder = { Text(hint) }, minLines = lines, maxLines = if (lines == 1) 1 else 8, singleLine = lines == 1, shape = RoundedCornerShape(18.dp),
         colors = TextFieldDefaults.colors(focusedContainerColor = palette.low, unfocusedContainerColor = palette.low,
             focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent, unfocusedPlaceholderColor = palette.soft, focusedPlaceholderColor = palette.soft))
 }

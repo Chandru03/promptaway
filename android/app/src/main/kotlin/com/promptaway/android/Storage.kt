@@ -15,7 +15,7 @@ import org.json.JSONObject
 data class Pairing(val host: String, val port: Int, val token: String)
 
 /** A prompt waits here until the Mac confirms it. Its id stops a retry from running twice. */
-data class Unsent(val id: String, val session: String?, val folder: String?, val text: String, val failed: String? = null)
+data class Unsent(val id: String, val session: String?, val folder: String?, val text: String, val failed: String? = null, val picks: Picks? = null)
 
 class Storage(context: Context) {
     private val prefs = context.getSharedPreferences("promptaway", Context.MODE_PRIVATE)
@@ -47,11 +47,14 @@ class Storage(context: Context) {
             val array = JSONArray(prefs.getString("unsent", "[]"))
             List(array.length()) { array.getJSONObject(it) }.map { o ->
                 fun text(key: String) = if (o.isNull(key)) null else o.getString(key)
-                Unsent(o.getString("id"), text("session"), text("folder"), o.getString("text"), text("failed"))
+                val picks = o.optJSONObject("picks")?.let { p -> Picks(p.optString("model").ifEmpty { null }, p.optString("effort").ifEmpty { null }, p.optString("mode").ifEmpty { null }) }
+                Unsent(o.getString("id"), text("session"), text("folder"), o.getString("text"), text("failed"), picks)
             }
         }.getOrDefault(emptyList())
         set(value) {
-            val array = JSONArray(value.map { JSONObject().put("id", it.id).put("session", it.session).put("folder", it.folder).put("text", it.text).put("failed", it.failed) })
+            val array = JSONArray(value.map { u ->
+                JSONObject().put("id", u.id).put("session", u.session).put("folder", u.folder).put("text", u.text).put("failed", u.failed).apply { u.picks?.let { put("picks", it.json()) } }
+            })
             prefs.edit().putString("unsent", array.toString()).apply()
         }
 

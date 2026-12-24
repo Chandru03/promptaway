@@ -36,6 +36,9 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var openId by mutableStateOf<String?>(null); private set
     var talk by mutableStateOf(Conversation()); private set
     var loading by mutableStateOf(false); private set
+    /** The open session's model, effort and mode, and the agents working in it. */
+    var setup by mutableStateOf<Setup?>(null); private set
+    var agents by mutableStateOf<List<Agent>>(emptyList()); private set
     var unsent by mutableStateOf(storage.unsent); private set
     var link by mutableStateOf<PairLink?>(null)
     val messages = Channel<String>(Channel.CONFLATED)
@@ -117,6 +120,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             }
             is Event.Items -> if (event.session == openId) update(event.session) { it.added(event.items) }
             is Event.Draft -> if (event.session == openId) update(event.session) { it.drafted(event.reset, event.text) }
+            is Event.SetupChanged -> if (event.session == openId && event.setup != setup) setup = event.setup
+            is Event.Agents -> if (event.session == openId && event.agents != agents) agents = event.agents
             Event.Ping -> Unit
         }
     }
@@ -193,14 +198,59 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     fun open(id: String?) {
         if (id == openId) return
         talk = Conversation()
+        setup = null; agents = emptyList()
         loading = id != null && id != NEW
         openId = id
     }
 
+    // Model, effort, mode and agents
+
+    /** Shows the choice at once, and takes it back if the Mac refuses. Returns what went wrong, or null. */
+    suspend fun change(picks: Picks): String? {
+        val id = openId ?: return null
+        val before = setup ?: return null
+        val api = api ?: return null
+        val wanted = before.with(picks)
+        setup = wanted
+        val reply = api.post("/api/sessions/${safe(id)}/setup", picks.json())
+        if (id != openId) return null
+        return when (reply) {
+            // A later choice may already be on its way. The Mac reports every change, so the last one wins.
+            is Reply.Ok -> { if (setup == wanted) reply.json.optJSONObject("setup")?.let { setup = Wire.setup(it) }; null }
+            is Reply.Refused -> { if (setup == wanted) setup = before; reply.message }
+            Reply.Offline -> { if (setup == wanted) setup = before; "Can’t reach your Mac right now." }
+        }
+    }
+
+    /** What a new session in this folder would start with. */
+    suspend fun setupFor(folder: String): Setup? {
+        val reply = api?.get("/api/setup?folder=${safe(folder)}") as? Reply.Ok ?: return null
+        return reply.json.optJSONObject("setup")?.let { Wire.setup(it) }
+    }
+
+    /** Plan usage, from the session's own login, or the Mac's without one. Nothing is kept on the phone. */
+    suspend fun usage(session: String?, details: Boolean): Result<Usage> {
+        val path = "/api/usage?details=${if (details) 1 else 0}" + (session?.let { "&session=${safe(it)}" } ?: "")
+        return when (val reply = api?.get(path, timeout = 45_000)) {
+            is Reply.Ok -> Result.success(Wire.usage(reply.json.optJSONObject("usage") ?: JSONObject()))
+            is Reply.Refused -> Result.failure(Exception(reply.message))
+            else -> Result.failure(Exception("Can’t reach your Mac right now."))
+        }
+    }
+
+    /** Names an agent at the start of the half-written prompt. */
+    fun ask(agent: String) {
+        val id = openId ?: return
+        val half = typed[id].orEmpty().replace(Regex("^@agent-\\S+\\s*"), "")
+        typed[id] = "@agent-$agent $half"
+    }
+
+    private fun safe(part: String) = java.net.URLEncoder.encode(part, "UTF-8").replace("+", "%20")
+
     // Prompts
 
-    fun send(session: String?, folder: String?, text: String) {
-        save(unsent + Unsent(UUID.randomUUID().toString(), session, folder, text.trim()))
+    fun send(session: String?, folder: String?, text: String, picks: Picks? = null) {
+        save(unsent + Unsent(UUID.randomUUID().toString(), session, folder, text.trim(), picks = picks))
         if (session == null) open(NEW)
         flush()
     }
@@ -217,6 +267,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 while (true) {
                     val next = unsent.firstOrNull { it.failed == null } ?: break
                     val body = JSONObject().put("id", next.id).put("text", next.text)
+                    next.picks?.json()?.let { picks -> picks.keys().forEach { body.put(it, picks.get(it)) } }
                     val reply = if (next.session != null) api?.post("/api/sessions/${next.session}/prompt", body)
                                 else api?.post("/api/sessions", body.put("folder", next.folder))
                     when (reply) {

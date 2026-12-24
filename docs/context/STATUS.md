@@ -1,15 +1,16 @@
 # Status
 
-Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. The Android app and session sharing are on the branch `android-app`. The iPhone app is on `ios-app`, which holds everything in `android-app` up to `dd56dc4`, together with the Mac side of model, effort, mode, agents, skills and plan usage.
+Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. `android-app` now holds everything: `ios-app` was merged into it on 2026-12-24, and Android has the iPhone app's model, effort, mode, agents, skills and plan usage.
 
 ## Works and was tested
 - Mac app: menu bar, main window, login item, restart after a crash
 - Lists every open Claude Code session, including ones in VS Code
 - **One session shared by VS Code and the phone.** Prompts, replies, approvals and Stop go both ways, and the first answer wins. Tested with a stand-in editor and with the real extension in a separate VS Code profile. In Chandru's everyday VS Code, a session connected after a window reload.
 - **Sessions closed on the Mac** in the last two weeks are listed on the phone, and a prompt continues the same conversation. Tested both ways with a stand-in editor.
-- **Model, effort, mode and agents from the phone** (Mac and iPhone). The choices come from each session's own Claude, changes go both ways with the editor, and a session opens again the way it was set. Tested live with a stand-in editor and with sessions the Mac app runs. The iPhone sheets were checked as images.
-- **Skills on the phone** (Mac and iPhone): typing `/` lists that session's own skills and commands, also for a new session, and tapping one adds it to the prompt. Running one was tested live in a stand-in editor's session and in a new session. The list was checked as images.
-- **Plan usage on the phone** (Mac and iPhone): `/usage` in a session, or Plan usage in the main menu, opens a window with the limits, what used them and the account. Tested live on the Mac's side, and the window was checked as images.
+- **Model, effort, mode and agents from the phone** (Mac, iPhone and Android). The choices come from each session's own Claude, changes go both ways with the editor, and a session opens again the way it was set. Tested live with a stand-in editor and with sessions the Mac app runs. The iPhone sheets were checked as images.
+- **Skills on the phone** (Mac, iPhone and Android): typing `/` lists that session's own skills and commands, also for a new session, and tapping one adds it to the prompt. Running one was tested live in a stand-in editor's session and in a new session. The list was checked as images.
+- **Plan usage on the phone** (Mac, iPhone and Android): `/usage` in a session, or Plan usage in the main menu, opens a window with the limits, what used them and the account. Tested live on the Mac's side, and the window was checked as images.
+- **Android's versions of these** were driven on the emulator against a stand-in editor's session: sheets, chips, choosing a mode (the Mac switched), effort, naming an agent, the `/` list, `/usage` not sent as a prompt, the cover screen, and a new session. Not yet used on the Fold.
 - A shared session stays promptable through dropped connections, crashes and restarts, and never gets two Claude processes. Tested with a stand-in editor.
 - **Moving a session to the phone** when it can't be joined, from VS Code or a terminal, at once or when its turn ends. Same conversation, no reload. Sending a message in the same VS Code tab takes it back, connected. Tested with the real extension in a separate profile and with a real terminal session.
 - **Prompts while Claude works:** queued, listed, removable, or sent now. Running commands can move to the background. Tested on the server and the phone page. On Android and iPhone the buttons are only built, checked as images (iPhone) and unit-tested.
@@ -45,8 +46,7 @@ Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. 
 - Other people's Macs. The app isn't notarised.
 
 ## Known limits
-- **Android bug, for Chandru:** in a long conversation, coming back to the app can put old messages below the newest one. `Conversation.loaded` adds everything that isn't in the latest 80 at the end. The fix is written for the iPhone app and the phone page, see `Conversation.swift` and its three checks.
-- Model, effort, mode, agents, skills and plan usage aren't in the Android app or on the phone page yet. `docs/API.md` describes what they need. Hariharan's Mac has no Java, so Android can't be built there.
+- Model, effort, mode, agents, skills and plan usage aren't on the phone page yet. `docs/API.md` describes what they need. Hariharan's Mac has no Java, so Android can't be built there.
 - A session that was open in VS Code before the Mac app was updated can't have these changed until its window is reloaded. The phone says so.
 - If the phone is in the middle of a turn in a reopened session, opening it in VS Code at that moment isn't handled beyond VS Code's own warning.
 - If Promptaway's folder is moved while a session is open in VS Code, that session can't be joined until its window is reloaded. The same goes for a session started in the moment the app is being replaced.

@@ -40,6 +40,8 @@ Facts that took effort to learn. Checked on 2026-12-23 with Claude Code 2.1.312 
 - Each bridge uses about 3.4 to 4.1 MB.
 
 ## Android
+- A `BasicTextField` given a plain `String` keeps its cursor where it was when the text changes from outside, so a skill or agent picked from a list left typing in the middle. Use a `TextFieldValue` and put the cursor at the end on outside changes.
+- `PromptawayChecks serve` lists all of the Mac's real sessions, read-only, next to the test's own. Screenshots from emulator tests therefore show their names: keep them out of the repo, and tap only the test's session.
 - Android 17 asks before an app may reach local network addresses (`ACCESS_LOCAL_NETWORK`).
 - Compose lists hold their place when a row is added, so a new message lands out of view in a reversed list. Call `requestScrollToItem(0)`.
 - Accessibility tools can't see the text field's placeholder. Look for the "Prompt" label.
