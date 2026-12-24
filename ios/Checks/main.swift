@@ -1,4 +1,7 @@
 // Checks the iPhone app's logic on the Mac, without a phone or a simulator. Run with scripts/ios_checks.sh.
+import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
 import CoreMedia
 import Foundation
 
@@ -235,8 +238,124 @@ check("the wait shrinks when calm", calm.buffer.target < 300 && calm.buffer.targ
 var edge = [Int16](repeating: -1000, count: 1920); SoundBuffer.fade(&edge, up: false)
 check("fades are soft edges", edge[0] == -1000 && abs(edge[1919]) < 10)
 
-// The real server, when scripts/ios_checks.sh started one: ios-checks <port> <pairing code>
-if CommandLine.arguments.count == 3, let port = Int(CommandLine.arguments[1]) {
+// Photos and files that go with a prompt
+func drawn(_ w: Int, _ h: Int, _ type: UTType, noise: Bool = false) -> Data {
+    let page = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    page.setFillColor(CGColor(red: 0.1, green: 0.3, blue: 0.9, alpha: 1)); page.fill(CGRect(x: 0, y: 0, width: w, height: h))
+    if noise { let bytes = page.data!.assumingMemoryBound(to: UInt32.self); for i in 0..<(page.bytesPerRow / 4 * h) { bytes[i] = UInt32.random(in: 0...0xffffff) | 0xff000000 } }
+    let out = NSMutableData(), place: [CFString: Any] = [kCGImagePropertyGPSDictionary: [kCGImagePropertyGPSLatitude: 54.7, kCGImagePropertyGPSLatitudeRef: "N"]]
+    let target = CGImageDestinationCreateWithData(out, type.identifier as CFString, 1, nil)!
+    CGImageDestinationAddImage(target, page.makeImage()!, place as CFDictionary); CGImageDestinationFinalize(target)
+    return out as Data
+}
+func facts(_ data: Data) -> [CFString: Any] { CGImageSourceCreateWithData(data as CFData, nil).flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] } ?? [:] }
+func picked(_ data: Data, _ name: String) -> (Attachment, Data)? { if case .success(let one) = Picked.read(data, name: name) { one } else { nil } }
+func refusal(_ data: Data, _ name: String) -> String { if case .failure(let why) = Picked.read(data, name: name) { why.text } else { "" } }
+let heic = drawn(4032, 3024, .heic), photo = picked(heic, "IMG_1.HEIC")
+check("an iPhone photo becomes a smaller JPEG", photo?.0.name == "IMG_1.jpg" && photo?.0.kind == .photo && facts(photo?.1 ?? Data())[kCGImagePropertyPixelWidth] as? Int == 2000)
+check("without the place it was taken", facts(heic)[kCGImagePropertyGPSDictionary] != nil && facts(photo?.1 ?? Data())[kCGImagePropertyGPSDictionary] == nil)
+let screenshot = picked(drawn(1170, 2532, .png), "Shot.png"), busyShot = picked(drawn(3000, 3000, .png, noise: true), "Noise.png")
+check("a screenshot stays exact", screenshot?.0.name == "Shot.png" && facts(screenshot?.1 ?? Data())[kCGImagePropertyPixelHeight] as? Int == 2000)
+check("the busiest picture still fits: \(busyShot?.0.size ?? 0)", (busyShot?.0.size ?? .max) < 3_750_000 && busyShot?.0.name == "Noise.jpg")
+check("PDFs and tables go as they are", picked(Data("%PDF-1.4".utf8), "a.pdf")?.0.kind == .pdf && picked(Data("a,b".utf8), "a.csv")?.1 == Data("a,b".utf8))
+check("Excel files say what to do", refusal(Data([0x50, 0x4b, 3, 4, 0]), "a.xlsx").contains("CSV or PDF") && refusal(Data(), "a").contains("empty"))
+let ten = (0..<10).map { Attachment(name: "\($0)", kind: .text, size: 1) }
+check("ten files and 20 MB at most", Attachment.full(ten, adding: 1) != nil && Attachment.full(Array(ten.dropLast()), adding: 1) == nil && Attachment.full([Attachment(name: "a", kind: .pdf, size: 19 << 20)], adding: 2 << 20) != nil)
+check("files that wait are named", Wire.state(["files": true, "sessions": [["id": "a", "queue": [["id": "q", "text": "", "files": [["name": "a.csv"]]]]]]]).sessions[0].queue[0].files == ["a.csv"] && Wire.state(["files": true]).takesFiles && !Wire.state([:]).takesFiles)
+let shelf = Shelf(folder: FileManager.default.temporaryDirectory.appendingPathComponent("shelf-\(getpid())"))
+check("a picked file is kept, then tidied away", shelf.put(ten[0], Data([1])) && shelf.put(ten[1], Data([2])) && { shelf.tidy(keeping: [ten[0].id]); return shelf.data(ten[0].id) == Data([1]) && shelf.data(ten[1].id) == nil }())
+try? FileManager.default.removeItem(at: shelf.folder)
+
+// Endings and recaps
+func recap(_ json: String) -> Recap { Wire.recap(Wire.object(Data(json.utf8))) }
+let full = recap(#"{"seconds":372,"outcome":"done","files":["src/secret.ts","b.ts"],"agents":1,"tests":{"command":"npm test","result":"passed","editsAfter":false},"question":"Push it?"}"#)
+check("a recap counts but never names", full.line == "Done in 6 min. 2 files changed, tests passed, it has a question for you")
+var later = full; later.tests?.editsAfter = true
+check("edits after the tests are said", later.line == "Done in 6 min. 2 files changed, tests passed before its last edits, it has a question for you")
+check("a short recap", recap(#"{"seconds":45,"outcome":"done","files":[]}"#).line == "Done in 45 s")
+check("a failed one", Recap(seconds: 3900, outcome: "failed", tests: .init(command: "x", result: "unclear", editsAfter: false)).line == "Stopped with an error after 1 h 5 min. Tests ran, result unclear")
+check("durations", Recap.duration(60) == "1 min" && Recap.duration(7200) == "2 h" && Recap.duration(0) == "1 s")
+
+// Agents at a glance
+func runs(_ id: String, _ status: String, _ more: Wire.Object = [:]) -> Wire.Object { ["id": id, "title": "Title of \(id)", "status": status, "promptMode": "direct"].merging(more) { $1 } }
+func glance(_ rows: Wire.Object...) -> Live? { Live.of(Wire.state(["sessions": rows]).sessions) }
+let since: Wire.Object = ["workingSince": 100.5, "agents": 2], one = glance(runs("a", "working", since))
+check("no agents, no Live Activity", glance() == nil)
+check("one agent", one?.rows.map(\.title) == ["Title of a"] && one?.rows.first?.since == 100.5 && one?.helpers == 2 && one?.chip == nil && one?.since == 100.5 && one?.hidden == "An agent is working" && one?.session == "a")
+check("one that asks", glance(runs("a", "needsYou", since)).map { $0.chip == "Needs you" && $0.rows.map(\.state) == [.asks] } == true)
+check("a pause between two prompts isn't the end", glance(runs("a", "idle", ["workingSince": 100.0]))?.rows.map(\.state) == [.works] && Wire.state(["sessions": [runs("a", "idle", ["workingSince": 100.0])]]).isBusy)
+check("one that's done", glance(runs("a", "idle", ["finishedAt": 130.0, "outcome": "done"])).map { $0.chip == "Done" && $0.since == nil && $0.isOver } == true)
+check("one with an error", glance(runs("a", "idle", ["outcome": "failed"])).map { $0.chip == "Error" && $0.hidden == "An agent stopped with an error" } == true)
+let four = glance(runs("a", "idle", ["outcome": "done"]), runs("b", "working", ["workingSince": 50.0]), runs("c", "needsYou", ["workingSince": 40.0]), runs("d", "working", ["workingSince": 60.0]))
+check("several agents, whoever waits first", four?.hidden == "1 needs you, 2 working" && four?.rows.map(\.id) == ["c", "b", "d", "a"] && four?.rows.map(\.state) == [.asks, .works, .works, .done] && four?.parts == [.needsYou, .working, .working, .done])
+check("the list has room for three and counts the rest", four?.note.rows.map(\.title) == ["Title of c", "Title of b", "Title of d"] && four?.note.more == 1 && four?.note.rows.first?.link == four?.note.link)
+check("a tap opens the one that waits, and the Lock Screen names nobody", four?.session == "c" && four?.since == 40 && four?.hidden.contains("Title") == false && four?.isOver == false)
+check("some finished", glance(runs("a", "working"), runs("b", "idle")).map { $0.hidden == "1 working, 1 finished" && $0.chip == "1 working" && $0.session == nil } == true)
+check("some with an error", glance(runs("a", "working"), runs("b", "idle", ["outcome": "failed"]))?.rows.map(\.state) == [.works, .failed])
+check("all over", glance(runs("b", "idle", ["outcome": "done"]), runs("a", "idle", ["outcome": "failed"])).map { $0.rows.map(\.id) == ["a", "b"] && $0.hidden == "1 with an error, 1 finished" && $0.chip == "1 error" } == true)
+check("both", glance(runs("a", "idle"), runs("b", "idle"))?.hidden == "Both agents have finished")
+check("2 need you", glance(runs("a", "needsYou"), runs("b", "needsYou"))?.chip == "2 need you")
+func crabs(_ need: Int, _ work: Int, _ done: Int = 0, _ failed: Int = 0, _ stopped: Int = 0, helpers: Int = 0) -> Film.Scene {
+    Crabs.scene([(Live.Part.needsYou, need), (.working, work), (.failed, failed), (.stopped, stopped), (.done, done)].flatMap { Array(repeating: $0.0, count: $0.1) }, helpers: helpers)
+}
+check("a crab for each at work", (1...5).map { crabs(0, $0) } == [.run, .chase, .relay, .pile, .pile])
+check("helpers run along, but aren't mixed up with sessions", crabs(0, 1, helpers: 2) == .relay && crabs(0, 2, helpers: 2) == .chase && crabs(0, 1, 1, helpers: 2) == .run)
+check("who needs you comes first", crabs(1, 0) == .need && crabs(1, 3, 1, 1) == .need)
+check("work goes on beside others that ended", crabs(0, 2, 1, 1) == .chase)
+check("all over, in pictures", crabs(0, 0, 1) == .done && crabs(0, 0, 1, 1) == .error && crabs(0, 0, 1, 0, 1) == .done && crabs(0, 0, 0, 0, 1) == .rest)
+let plists = ["ios/Info.plist", "ios/Live/Info.plist"].map { (try? String(contentsOfFile: $0, encoding: .utf8)) ?? "" }
+check("every scene has its film, and the app and the widgets both load it", Film.Scene.allCases.allSatisfy { scene in FileManager.default.fileExists(atPath: "ios/Shared/Crabs/pinch-\(scene.rawValue).ttc") && plists.allSatisfy { $0.contains("pinch-\(scene.rawValue).ttc") } })
+let board = Live.board(Wire.state(["sessions": [runs("a", "working", ["workingSince": 50.0]), runs("b", "idle", ["outcome": "done"])]]).sessions)
+check("the widgets count and name nobody", board.hidden == "An agent is working" && board.scene == "run" && board.active && board.since == 50)
+check("nobody at work", Live.board([]).scene == "rest" && !Live.board([]).active && Live.board([]).looksLike(Board()))
+func goesRound(_ runners: Int) -> Bool {
+    let (seconds, all) = Lap.crabs(runners)
+    return all.allSatisfy { crab in
+        let first = Lap.way(crab, 0), last = Lap.way(crab, seconds), laps = (last - first) / Lap.round, a = Lap.at(first), b = Lap.at(last)
+        return abs(laps - laps.rounded()) < 1e-9 && hypot(a.x - b.x, a.y - b.y) < 1e-6 && zip(crab.ways, crab.ways.dropFirst()).allSatisfy { $0.at < $1.at } && crab.poses.allSatisfy { $0.at < seconds }
+    }
+}
+check("the crabs around the island go round without a jump", (0...4).allSatisfy(goesRound))
+check("their feet stay on its edge", stride(from: -400.0, to: 700, by: 1).allSatisfy { let a = Lap.at($0), b = Lap.at($0 + 1); return abs(hypot(a.x - b.x, a.y - b.y) - 1) < 0.02 && abs(a.turn - b.turn) < 0.06 })
+if let note = four?.note, let link = note.link {
+    check("a tap finds its session", LiveNote.session(in: link) == "c" && LiveNote.session(in: URL(string: "promptaway://pair?link=x")!) == nil && LiveNote.session(in: URL(string: "promptaway://open")!) == "")
+    let long = String(repeating: "ž", count: 900), rows = (0..<9).map { LiveNote.Row(id: "0123456789012345678901234567890123456\($0)", title: long, project: long, state: .works, since: 1.5) }
+    check("it fits in one update", ((try? JSONEncoder().encode(Live(hidden: "9 agents working", chip: nil, since: 1.5, session: nil, rows: rows, parts: [.working]).note))?.count ?? 9999) < 3000)
+}
+
+// One window
+final class Sent { var all: [Input] = [] }
+let sent = Sent()
+let windowsRow = #"{"apps":[{"id":"code","name":"VS Code","windows":[{"id":11,"title":"weather-app","detail":"forecast.ts"},{"id":13,"title":"recipes","detail":"","state":"Minimised"}]},{"id":"chrome","name":"Chrome","windows":[{"id":21,"title":"News","detail":""}]}],"view":{"window":0}}"#
+func row(_ json: String) -> Wire.Object { Wire.object(Data(json.utf8)) }
+func picker() -> WindowPicker { sent.all = []; let p = WindowPicker { sent.all.append($0) }; p.resized(PictureArea(w: 932, h: 352, px: 2184)); p.connecting(); return p }
+var pick = picker()
+check("an older Mac offers no windows", pick.apps == nil && sent.all.isEmpty)
+pick.heard(row(windowsRow)); pick.tap("chrome")
+check("a tap asks for the windows", sent.all.last?.t == "windows")
+pick.heard(row(windowsRow))
+check("the only window opens at once", sent.all.last.map { Wire.object($0.json) as NSDictionary } == ["t": "show", "window": 21, "w": 932, "h": 352, "px": 2184] && pick.list == nil)
+pick.heard(row(#"{"view":{"window":21,"app":"chrome","title":"News","detail":""}}"#))
+check("it shows", pick.view.title == "News" && pick.opening == nil)
+pick.tap("code"); pick.heard(row(windowsRow.replacingOccurrences(of: "\"window\":0", with: "\"window\":21")))
+check("several are listed", pick.list?.windows.map(\.title) == ["weather-app", "recipes"] && pick.list?.windows.last?.state == "Minimised")
+pick.choose(pick.list!.windows[0])
+check("one is chosen", pick.list == nil && sent.all.last?.c == 11)
+pick.whole()
+check("and the whole screen comes back", sent.all.last.map { Wire.object($0.json) as NSDictionary } == ["t": "show", "window": 0])
+pick = picker(); pick.heard(row(windowsRow)); pick.choose(MacWindow(id: 11, title: "weather-app")); pick.heard(row(#"{"view":{"window":11,"app":"code","title":"weather-app"}}"#))
+pick.connecting(); sent.all = []; pick.heard(row(windowsRow))
+check("the window comes back after a dropped connection", sent.all.map(\.c) == [11])
+pick.heard(row(#"{"view":{"window":11,"app":"code","title":"weather-app"}}"#)); sent.all = []
+pick.resized(PictureArea(w: 475, h: 375, px: 1080)); pick.resized(PictureArea(w: 475, h: 375, px: 1080))
+check("another shape is asked for once", sent.all.count == 1)
+pick.heard(row(#"{"view":{"window":11,"app":"code","title":"weather-app","problem":"It was closed.","again":false}}"#)); sent.all = []; pick.resized(PictureArea(w: 1, h: 2, px: 3))
+check("a window with a problem isn't asked for again by itself", sent.all.isEmpty && pick.view.problem == "It was closed.")
+pick.heard(row(#"{"notice":"VS Code has no windows"}"#))
+check("a notice is passed on", pick.note == "VS Code has no windows")
+
+// The real server, when scripts/ios_checks.sh started them: ios-checks <port> <pairing code> <port and code of one with made-up windows>
+if CommandLine.arguments.count >= 3, let port = Int(CommandLine.arguments[1]) {
     let open = MacApi(host: "127.0.0.1", port: port, token: nil)
     do { try await open.events(nil) { _ in }; check("unpaired phone is refused", false) } catch { check("unpaired phone is refused", (error as? Refused)?.status == 401) }
     if case .refused(let status, let message) = await open.pair(code: "wrong-code", name: "Checks") { check("wrong code is refused", status == 403 && !message.isEmpty) } else { check("wrong code is refused", false) }
@@ -259,21 +378,29 @@ if CommandLine.arguments.count == 3, let port = Int(CommandLine.arguments[1]) {
     if case .refused(let status, _) = await mac.background("no-such-session") { check("nothing to move to the background", status == 409) } else { check("nothing to move to the background", false) }
     if case .ok = await mac.move("no-such-session", now: false) { check("moving a session that isn't open changes nothing", true) } else { check("moving a session that isn't open changes nothing", false) }
     if case .refused(let status, _) = await mac.prompt("no-such-session", ["id": UUID().uuidString, "text": "hi"]) { check("prompt to a missing session is refused", status >= 400) } else { check("prompt to a missing session is refused", false) }
+    if let photo {
+        let file = Attachment(id: photo.0.id, name: "Žiema & co.jpg", kind: .photo, size: photo.0.size)
+        if case .ok(let json) = await mac.send(file, photo.1), let kept = json["file"] as? Wire.Object { check("the Mac keeps a photo under its name: \(kept["name"] ?? "")", kept["name"] as? String == "Žiema _ co.jpg" && kept["size"] as? Int == photo.1.count) } else { check("the Mac keeps a photo", false) }
+        if case .ok = await mac.send(file, photo.1) { check("sending it again is fine", true) } else { check("sending it again is fine", false) }
+    }
+    if case .ok(let json) = await mac.send(Attachment(name: "big.csv", kind: .text, size: 0), Data(repeating: 65, count: 19 << 20)) { check("19 MB arrive", (json["file"] as? Wire.Object)?["large"] as? Bool == true) } else { check("19 MB arrive", false) }
+    if case .refused(let status, let why) = await mac.send(Attachment(name: "a.xlsx", kind: .text, size: 0), Data([0x50, 0x4b, 0, 0])) { check("the Mac refuses what Claude can't use", status == 415 && why.contains("a.xlsx")) } else { check("the Mac refuses what Claude can't use", false) }
+    if case .refused(let status, _) = await mac.recap("no-such-session") { check("no recap of a missing session", status == 404) } else { check("no recap of a missing session", false) }
     if case .refused(let status, _) = await mac.setup(folder: "/etc") { check("settings for an unknown folder are refused", status == 403) } else { check("settings for an unknown folder are refused", false) }
     if case .refused(let status, _) = await mac.change("no-such-session", Picks(mode: "plan")) { check("changing a missing session is refused", status == 404) } else { check("changing a missing session is refused", false) }
     // The Mac's screen, end to end: made-up pictures and a tone come down, and what's typed goes up. Nothing reaches the real Mac.
     final class Seen: @unchecked Sendable { let lock = NSLock(); var shown = 0, size = (0, 0), pixels = 0, stats: ScreenStats?; func add(_ s: CMSampleBuffer) { lock.lock(); shown += 1; if let image = CMSampleBufferGetImageBuffer(s) { pixels = CVPixelBufferGetWidth(image) }; lock.unlock() } }
     let seen = Seen(), screen = mac.screen(width: 1280, sound: true)
-    let watching = Task { await screen.run(show: { seen.add($0) }, onSize: { seen.size = ($0, $1) }, onStats: { seen.stats = $0 }, onNotice: { _ in }) }
+    let watching = Task { await screen.run(show: { seen.add($0) }, onSize: { seen.size = ($0, $1) }, onStats: { seen.stats = $0 }, onNews: { _ in }) }
     screen.send(Input(t: "to", x: 0.25, y: 0.75)); screen.send(Input(t: "text", s: "typed by ios-checks"))
     try? await Task.sleep(for: .seconds(3))
     watching.cancel()
     check("a closed screen says nothing", await watching.value == nil)
     check("pictures arrive and are decoded: \(seen.shown)", seen.shown > 15 && seen.pixels == seen.size.0 && seen.size.0 == 1280)
     check("the picture's speed is known: \(String(describing: seen.stats))", (seen.stats?.fps ?? 0) > 5)
-    let gone = await MacApi(host: "127.0.0.1", port: 1, token: token).screen(width: 1280, sound: false).run(show: { _ in }, onSize: { _, _ in }, onStats: { _ in }, onNotice: { _ in })
+    let gone = await MacApi(host: "127.0.0.1", port: 1, token: token).screen(width: 1280, sound: false).run(show: { _ in }, onSize: { _, _ in }, onStats: { _ in }, onNews: { _ in })
     check("a Mac that's gone is noticed", gone == ScreenLink.dropped)
-    let stranger = await MacApi(host: "127.0.0.1", port: port, token: "wrong").screen(width: 1280, sound: false).run(show: { _ in }, onSize: { _, _ in }, onStats: { _ in }, onNotice: { _ in })
+    let stranger = await MacApi(host: "127.0.0.1", port: port, token: "wrong").screen(width: 1280, sound: false).run(show: { _ in }, onSize: { _, _ in }, onStats: { _ in }, onNews: { _ in })
     check("an unpaired phone gets no picture: \(stranger ?? "")", stranger != nil && stranger != ScreenLink.dropped)
     if case .ok(let json) = await mac.health() { let h = Wire.health(json); check("the Mac says how hard it works", h.memory > 0 && h.memoryTotal > 1e9 && !h.largest.isEmpty) } else { check("the Mac says how hard it works", false) }
     // This server only pretends, so the Mac's lid, power and Wi-Fi stay as they are.
@@ -293,6 +420,30 @@ if CommandLine.arguments.count == 3, let port = Int(CommandLine.arguments[1]) {
     if case .ok = await mac.unlock("not a real password") { check("unlocking is accepted", true) } else { check("unlocking is accepted", false) }
     try? await Task.sleep(for: .seconds(1))
     if case .refused(let status, _) = await mac.unlock("not a real password") { check("an unlocked Mac types nothing", status == 409) } else { check("an unlocked Mac types nothing", false) }
+    // One window: tap an app, get its picture in this phone's shape, turn the phone, and go back.
+    if CommandLine.arguments.count == 5, let port = Int(CommandLine.arguments[3]), case .ok(let json) = await MacApi(host: "127.0.0.1", port: port, token: nil).pair(code: CommandLine.arguments[4], name: "Checks"), let token = json["token"] as? String {
+        let link = MacApi(host: "127.0.0.1", port: port, token: token).screen(width: 1280, sound: false), seen = Seen(), picker = WindowPicker { link.send($0) }
+        func until(_ ok: () -> Bool) async -> Bool { for _ in 0..<60 { if ok() { return true }; try? await Task.sleep(for: .milliseconds(100)) }; return ok() }
+        func shaped(_ w: Double, _ h: Double) -> Bool { seen.size.1 > 0 && abs(Double(seen.size.0) / Double(seen.size.1) - w / h) < 0.06 }
+        picker.resized(PictureArea(w: 430, h: 420, px: 1290))
+        let watching = Task { await link.run(show: { seen.add($0) }, onSize: { seen.size = ($0, $1) }, onStats: { _ in }, onNews: { picker.heard($0) }) }
+        check("the Mac offers its apps", await until { picker.apps?.map(\.id) == ["code", "chrome"] && shaped(1.54, 1) || picker.apps != nil && seen.shown > 0 })
+        let whole = seen.size
+        picker.tap("code")
+        check("an app's windows are listed, or its only one opens", await until { picker.list != nil || picker.view.window != 0 })
+        if let first = picker.list?.windows.first(where: { $0.state == nil }) { picker.choose(first) }
+        check("the window shows: \(picker.view)", await until { picker.view.window != 0 && picker.view.app == "code" && picker.opening == nil })
+        let fits = await until { shaped(430, 420) }
+        check("in the shape of this phone's picture: \(seen.size)", fits)
+        let before = seen.shown
+        picker.resized(PictureArea(w: 800, h: 300, px: 2400))
+        let turned = await until { shaped(800, 300) }
+        check("turning the phone gives it another one: \(seen.size), \(picker.note ?? "no note")", turned && seen.shown > before)
+        picker.whole()
+        let back = await until { picker.view.window == 0 && seen.size == whole }
+        check("the whole screen comes back: \(seen.size)", back)
+        watching.cancel(); _ = await watching.value
+    } else { check("the server with made-up windows answers", false) }
     if case .offline = await MacApi(host: "127.0.0.1", port: 1, token: nil).messages("x") { check("offline is noticed", true) } else { check("offline is noticed", false) }
 }
 print(failures == 0 ? "All \(count) checks passed" : "\(failures) of \(count) checks failed")

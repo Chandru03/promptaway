@@ -1,11 +1,11 @@
 import SwiftUI
 
-/// The deck under the Mac's screen. Always dark, whatever the phone's theme, so the screen above it stays the brightest thing.
-/// A key lights lamp-yellow while it's pressed, like a pane of the window in Promptaway's icon, then fades back.
+/// The deck under the Mac's screen. Always black, whatever the phone's theme, so the screen above it stays the brightest thing.
+/// A key lights up white while it's pressed, like a pane of the window in Promptaway's icon, then fades back.
 enum Deck {
-    static let top = hex(0x141A36), bottom = hex(0x0A0D1E), key = hex(0x2B335C), keyDim = hex(0x232A4F), plate = hex(0x1B2144), plateLow = hex(0x151A37)
-    static let edge = Color.white.opacity(0.1), ink = hex(0xE8EBFA), soft = hex(0x8E97C2), modOn = hex(0x3A4C8C), onMod = hex(0xE2E7FF)
-    static let lamp = hex(0xFFC247), onLamp = hex(0x3D2A00), pad = hex(0x151B39), padEdge = hex(0x2A3360), glow = hex(0xB6C4FF)
+    static let top = hex(0x111111), bottom = hex(0x000000), key = hex(0x262626), keyDim = hex(0x1A1A1A), plate = hex(0x0D0D0D)
+    static let edge = Color.white.opacity(0.1), ink = hex(0xFAFAFA), soft = hex(0x9C9C9C), modOn = hex(0x4A4A4A), onMod = hex(0xFFFFFF)
+    static let lamp = hex(0xFFFFFF), onLamp = hex(0x000000), pad = hex(0x111111), padEdge = hex(0x303030), glow = hex(0xFFFFFF)
     private static func hex(_ v: Int) -> Color { Color(red: Double(v >> 16 & 255) / 255, green: Double(v >> 8 & 255) / 255, blue: Double(v & 255) / 255) }
 
     @MainActor private static var fonts: [Int: Font] = [:]
@@ -64,16 +64,24 @@ struct Touches: UIViewRepresentable {
 struct DeckView: View {
     let remote: Remote
     @Binding var mode: DeckMode
-    let onHide: () -> Void, onClose: () -> Void
+    let width: CGFloat, height: CGFloat, onHide: () -> Void, onClose: () -> Void
     @State private var more: Bool
 
-    init(remote: Remote, mode: Binding<DeckMode>, more: Bool = false, onHide: @escaping () -> Void, onClose: @escaping () -> Void) {
-        self.remote = remote; _mode = mode; self.onHide = onHide; self.onClose = onClose; _more = State(initialValue: more)
+    init(remote: Remote, mode: Binding<DeckMode>, width: CGFloat, height: CGFloat, more: Bool = false, onHide: @escaping () -> Void, onClose: @escaping () -> Void) {
+        self.remote = remote; _mode = mode; self.width = width; self.height = height; self.onHide = onHide; self.onClose = onClose; _more = State(initialValue: more)
     }
+
+    // The switch between the whole screen and one window: beside the other buttons where there's room, or where a row of its own would squeeze the keys.
+    private var roomy: Bool { width >= 900 }
+    private var inline: Bool { remote.windows.apps != nil && (roomy || height < 300) && width >= 610 }
 
     var body: some View {
         VStack(spacing: 0) {
             toolbar
+            // Not while the phone's own keyboard takes half of the screen.
+            if remote.windows.apps != nil, !inline, mode != .type {
+                HStack(spacing: 4) { SourceSwitch(picker: remote.windows); WindowName(picker: remote.windows); Spacer(minLength: 0) }
+            }
             ZStack(alignment: .topTrailing) {
                 switch mode {
                 case .keys: Keyboard(keys: remote.keys)
@@ -85,7 +93,7 @@ struct DeckView: View {
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .padding(.init(top: 2, leading: 8, bottom: 8, trailing: 8))
-        .background(LinearGradient(colors: [Deck.top, Deck.bottom], startPoint: .top, endPoint: .bottom).ignoresSafeArea(edges: [.bottom, .horizontal]))
+        .background(Deck.bottom.ignoresSafeArea(edges: [.bottom, .horizontal]))
     }
 
     // Modes on the left, the voice button in the middle, Return and app switching on the right, as on Android.
@@ -95,27 +103,34 @@ struct DeckView: View {
                 bare(.keyboard, "Keyboard", on: mode == .keys) { mode = .keys }
                 bare(.trackpad, "Trackpad", on: mode == .trackpad) { mode = .trackpad }
                 Button { mode = mode == .type ? .keys : .type } label: { Text("Aa").font(Deck.font(16, 600)).frame(width: 44, height: 44) }
-                    .buttonStyle(Lit(back: mode == .type ? Deck.modOn : .clear, front: mode == .type ? Deck.onMod : Deck.ink, corner: 22))
+                    .buttonStyle(Lit(back: mode == .type ? Deck.modOn : .clear, front: mode == .type ? Deck.onMod : Deck.ink, corner: 12))
                     .accessibilityLabel("Type with this phone’s keyboard").accessibilityAddTraits(mode == .type ? .isSelected : [])
-                Spacer()
-                bare(.apps, "Switch apps") { remote.send(.key(48, "cmd")) }
+                if inline { SourceSwitch(picker: remote.windows).padding(.leading, 8) }
+                Spacer(minLength: 0)
+                if inline, roomy { WindowName(picker: remote.windows).frame(maxWidth: 230, alignment: .trailing) }
+                if inline, !roomy { microphone.padding(.trailing, 4) }
+                // While one window shows, the Mac brings it back before each key, so ⌘ tab would lead nowhere.
+                bare(.apps, remote.windows.view.window == 0 ? "Switch apps" : "Switch windows") { if remote.windows.view.window == 0 { remote.send(.key(48, "cmd")) } else { remote.windows.tap(remote.windows.view.app) } }
                 bare(.back, "Return") { remote.send(.key(36)) }
                 bare(.more, "More", on: more) { more.toggle() }
             }
-            Button { remote.speak() } label: { GlyphIcon(.mic).frame(width: 24, height: 24).frame(width: 46, height: 46) }
-                .buttonStyle(Lit(back: remote.voice.listening ? Deck.lamp : Deck.ink, front: remote.voice.listening ? Deck.onLamp : Deck.bottom, corner: 23))
-                .accessibilityLabel(remote.voice.listening ? "Type what you said" : "Speak to type")
+            if !inline || roomy { microphone }
         }.frame(height: 54)
+    }
+    private var microphone: some View {
+        Button { remote.speak() } label: { GlyphIcon(.mic).frame(width: 24, height: 24).frame(width: 46, height: 46) }
+            .buttonStyle(Lit(back: remote.voice.listening ? Deck.lamp : Deck.ink, front: remote.voice.listening ? Deck.onLamp : Deck.bottom, corner: 14))
+            .accessibilityLabel(remote.voice.listening ? "Type what you said" : "Speak to type")
     }
     private func bare(_ glyph: Glyph, _ name: String, on: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) { GlyphIcon(glyph).frame(width: 22, height: 22).frame(width: 44, height: 44) }
-            .buttonStyle(Lit(back: on ? Deck.modOn : .clear, front: on ? Deck.onMod : Deck.ink, corner: 22)).accessibilityLabel(name).accessibilityAddTraits(on ? .isSelected : [])
+            .buttonStyle(Lit(back: on ? Deck.modOn : .clear, front: on ? Deck.onMod : Deck.ink, corner: 12)).accessibilityLabel(name).accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 
-/// Lights lamp-yellow while pressed, like a key, so everything on the deck feels the same under a finger.
+/// Lights up while pressed, like a key, so everything on the deck feels the same under a finger.
 struct Lit: ButtonStyle {
-    var back = Deck.key, front = Deck.ink, corner: CGFloat = 20
+    var back = Deck.key, front = Deck.ink, corner: CGFloat = 12
     func makeBody(configuration: Configuration) -> some View {
         let on = configuration.isPressed, shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
         configuration.label.foregroundStyle(on ? Deck.onLamp : front).background(on ? Deck.lamp : back, in: shape).contentShape(shape)
@@ -160,11 +175,11 @@ private struct MorePanel: View {
                 Chip(text: "Close", name: "Close Mac screen") { done(); onClose() }
             }
             if remote.stats.fps > 0 {
-                Text("\(remote.stats.fps) frames a second · \(max(0, remote.stats.delay)) ms · \(String(format: "%.1f", Double(remote.stats.kbps) / 1000)) Mbit/s").font(Deck.font(12, 400)).foregroundStyle(Deck.soft).padding(.leading, 4)
+                Text("\(remote.stats.fps) frames a second, \(max(0, remote.stats.delay)) ms, \(String(format: "%.1f", Double(remote.stats.kbps) / 1000)) Mbit/s").font(Deck.font(12, 400)).foregroundStyle(Deck.soft).padding(.leading, 4)
             }
         }
-        .padding(14).background(Deck.top, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(Deck.padEdge)).padding(.top, 4).fixedSize()
+        .padding(14).background(Deck.top, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Deck.padEdge)).padding(.top, 4).fixedSize()
     }
     private func row(@ViewBuilder _ content: () -> some View) -> some View { HStack(spacing: 6, content: content) }
     private func act(_ input: Input) -> () -> Void { { remote.send(input); done() } }
@@ -179,8 +194,8 @@ private struct VoiceCard: View {
             if voice.problem == nil { Text("Tap the microphone again to type it on your Mac.").font(Deck.font(12, 400)).foregroundStyle(Deck.soft) }
             Chip(text: voice.problem == nil ? "Cancel" : "OK", name: voice.problem == nil ? "Cancel speaking" : "OK", action: cancel)
         }
-        .frame(maxWidth: 420, alignment: .leading).padding(16).background(Deck.top, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(Deck.padEdge)).padding(.top, 4)
+        .frame(maxWidth: 420, alignment: .leading).padding(16).background(Deck.top, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Deck.padEdge)).padding(.top, 4)
     }
 }
 
@@ -282,8 +297,8 @@ private struct Keyboard: View {
             }.id(symbols)
         }
         .padding(7)
-        .background(LinearGradient(colors: [Deck.plate, Deck.plateLow], startPoint: .top, endPoint: .bottom), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Deck.edge)).padding(.top, 2)
+        .background(Deck.plate, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Deck.edge)).padding(.top, 2)
         .onDisappear { plate.letGo(keys) }
     }
 }
@@ -295,7 +310,6 @@ private struct KeyCap: View {
         let lit = light.on, shape = RoundedRectangle(cornerRadius: lit ? 5 : 8, style: .continuous)
         ZStack {
             shape.fill(lit ? Deck.lamp : on ? Deck.modOn : def.bare ? .clear : def.small || def.layer ? Deck.keyDim : Deck.key)
-            if !def.bare || lit { shape.strokeBorder(LinearGradient(colors: [Deck.edge, .clear], startPoint: .top, endPoint: .bottom)) }
             label.foregroundStyle(lit ? Deck.onLamp : on ? Deck.onMod : Deck.ink)
             if stays { Circle().fill(Deck.lamp).frame(width: 5, height: 5).padding(6).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing) }
         }
@@ -382,13 +396,13 @@ private struct TrackpadView: View {
                     for at in touches { context.fill(Path(ellipseIn: CGRect(x: at.x - 70, y: at.y - 70, width: 140, height: 140)), with: .radialGradient(Gradient(colors: [Deck.glow.opacity(0.32), .clear]), center: at, startRadius: 0, endRadius: 70)) }
                 }
                 if touches.isEmpty, !holding {
-                    Text("Two fingers scroll · tap with two to right-click · three fingers swipe").font(Deck.font(11, 400)).foregroundStyle(Deck.soft.opacity(0.75)).multilineTextAlignment(.center)
+                    Text("Two fingers scroll, tap with two to right-click, three fingers swipe").font(Deck.font(11, 400)).foregroundStyle(Deck.soft.opacity(0.75)).multilineTextAlignment(.center)
                         .padding(10).frame(maxHeight: .infinity, alignment: .bottom)
                 }
                 if holding { HoldingNote().padding(10).frame(maxHeight: .infinity, alignment: .top) }
                 TrackpadTouches(trackpad: trackpad, send: send) { touches = $0; if holding != $1 { holding = $1 } }
             }
-            .background(Deck.pad).clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Deck.padEdge).allowsHitTesting(false))
+            .background(Deck.pad).clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Deck.padEdge).allowsHitTesting(false))
             .accessibilityElement().accessibilityLabel("Trackpad").accessibilityAddTraits(.allowsDirectInteraction)
             ScrollRail(send: send).frame(width: 38)
         }.padding(.top, 2).onAppear { holding = trackpad.locked }
@@ -396,7 +410,7 @@ private struct TrackpadView: View {
 }
 
 struct HoldingNote: View {
-    var body: some View { Text("Holding. Tap to let go").font(Deck.font(13)).foregroundStyle(Deck.onLamp).padding(.horizontal, 12).padding(.vertical, 6).background(Deck.lamp, in: Capsule()) }
+    var body: some View { Text("Holding. Tap to let go").font(Deck.font(13)).foregroundStyle(Deck.onLamp).padding(.horizontal, 12).padding(.vertical, 6).background(Deck.lamp, in: RoundedRectangle(cornerRadius: 10, style: .continuous)) }
 }
 
 /// A slim strip at the edge for scrolling with one thumb. Its ridges move with the finger.
@@ -441,7 +455,7 @@ private struct TypeBar: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 TextField("", text: $text, prompt: Text("Type here, then send it to the Mac").foregroundStyle(Deck.soft), axis: .vertical).lineLimit(1...3).font(Deck.font(16, 400)).foregroundStyle(Deck.ink).tint(Deck.lamp)
-                    .padding(.horizontal, 18).padding(.vertical, 12).background(Deck.key, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .padding(.horizontal, 18).padding(.vertical, 12).background(Deck.key, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                     .focused($focused).submitLabel(.send).accessibilityLabel("Text for the Mac")
                     .onChange(of: text) { before, now in
                         // In a field that grows, the return key types a new line instead of sending.

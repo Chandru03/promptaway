@@ -11,6 +11,7 @@ struct Unsent: Codable, Identifiable, Equatable {
     var text: String
     var failed: String?
     var picks: Picks?
+    var files: [Attachment]?
 }
 
 /// The address and unsent prompts are in a file that stays out of backups. The token is in the Keychain.
@@ -22,8 +23,11 @@ final class Storage {
         var listHidden: Bool?
         var macSound: Bool?
         var told: [String]?
+        var tell: [String: Double]?
+        var unread: Set<String>?
     }
     private let file: URL
+    let shelf: Shelf
     private var saved: Saved { didSet { write() } }
 
     init() {
@@ -33,7 +37,9 @@ final class Storage {
         values.isExcludedFromBackup = true
         try? folder.setResourceValues(values)
         file = folder.appending(path: "state.json")
+        shelf = Shelf(folder: folder.appending(path: "Files"))
         saved = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) } ?? Saved()
+        shelf.tidy(keeping: Set(saved.unsent.flatMap { $0.files ?? [] }.map(\.id)))
     }
 
     private func write() { try? JSONEncoder().encode(saved).write(to: file, options: [.atomic, .completeFileProtection]) }
@@ -45,7 +51,7 @@ final class Storage {
         }
         set {
             Self.keep(token: newValue?.token)
-            saved = newValue.map { Saved(host: $0.host, port: $0.port, unsent: saved.unsent, listHidden: saved.listHidden, macSound: saved.macSound, told: saved.told) } ?? Saved()
+            saved = newValue.map { Saved(host: $0.host, port: $0.port, unsent: saved.unsent, listHidden: saved.listHidden, macSound: saved.macSound, told: saved.told, tell: saved.tell, unread: saved.unread) } ?? Saved()
         }
     }
     var listHidden: Bool { get { saved.listHidden ?? false } set { saved.listHidden = newValue } }
@@ -53,6 +59,13 @@ final class Storage {
     var macSound: Bool { get { saved.macSound ?? true } set { saved.macSound = newValue } }
     /// The Mac's notices this phone has shown, so none comes twice.
     var told: [String] { get { saved.told ?? [] } set { saved.told = newValue.suffix(30) } }
+    /// Sessions with their bell on, and the last ending of each that this phone knows of.
+    var tell: [String: Double] {
+        get { saved.tell ?? [:] }
+        set { saved.tell = newValue.count > 100 ? Dictionary(uniqueKeysWithValues: newValue.sorted { $0.value > $1.value }.prefix(100).map { ($0.key, $0.value) }) : newValue }
+    }
+    /// Those that finished and weren't opened since.
+    var unread: Set<String> { get { saved.unread ?? [] } set { if newValue != unread { saved.unread = newValue } } }
     var unsent: [Unsent] { get { saved.unsent } set { saved.unsent = newValue } }
 
     // The pairing token can run prompts on the Mac, so it never leaves this phone, not even in a backup.

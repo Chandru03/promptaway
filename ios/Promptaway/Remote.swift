@@ -19,6 +19,7 @@ struct Input: Equatable, Sendable {
         case "media": row["k"] = s
         case "ack", "got": row["c"] = c
         case "audio": row["on"] = b == 1
+        case "show": row["window"] = c; if c != 0 { row["w"] = Int(x); row["h"] = Int(y); row["px"] = k }
         default: break
         }
         return (try? JSONSerialization.data(withJSONObject: row)) ?? Data()
@@ -104,7 +105,7 @@ final class ScreenLink: @unchecked Sendable {
     private var finish: ((String?) -> Void)?
     private var frames = 0, bytes = 0, delays = 0.0, since = 0.0
     private var size = (w: 0, h: 0), stopped = false
-    private var onStats: (ScreenStats) -> Void = { _ in }, onSize: (Int, Int) -> Void = { _, _ in }, onNotice: (String) -> Void = { _ in }
+    private var onStats: (ScreenStats) -> Void = { _ in }, onSize: (Int, Int) -> Void = { _, _ in }, onNews: (Wire.Object) -> Void = { _ in }
 
     init(host: String, port: Int, token: String, width: Int, sound: Bool) { self.host = host; self.port = port; self.token = token; self.width = width; hears = sound }
 
@@ -139,14 +140,14 @@ final class ScreenLink: @unchecked Sendable {
 
     /// Runs until it's cancelled or the connection drops. Returns a message for the person if it ended with a problem.
     /// The callbacks come on the main queue.
-    func run(show: @escaping (CMSampleBuffer) -> Void, onSize: @escaping (Int, Int) -> Void, onStats: @escaping (ScreenStats) -> Void, onNotice: @escaping (String) -> Void) async -> String? {
+    func run(show: @escaping (CMSampleBuffer) -> Void, onSize: @escaping (Int, Int) -> Void, onStats: @escaping (ScreenStats) -> Void, onNews: @escaping (Wire.Object) -> Void) async -> String? {
         await withTaskCancellationHandler {
             await withCheckedContinuation { (done: CheckedContinuation<String?, Never>) in
                 queue.async { [self] in
                     if stopped { return done.resume(returning: nil) }        // cancelled before it began
                     self.onSize = { w, h in DispatchQueue.main.async { onSize(w, h) } }
                     self.onStats = { stats in DispatchQueue.main.async { onStats(stats) } }
-                    self.onNotice = { text in DispatchQueue.main.async { onNotice(text) } }
+                    self.onNews = { row in DispatchQueue.main.async { onNews(row) } }
                     finish = { done.resume(returning: $0) }
                     decoder = Decoder(show: { [weak self] picture, captured in show(picture); self?.send(Input(t: "ack", c: captured)) },
                                       broken: { [weak self] in self?.queue.async { self?.end(Self.dropped) } })     // a new connection starts with a whole picture
@@ -182,7 +183,7 @@ final class ScreenLink: @unchecked Sendable {
             guard let self else { return }
             switch state {
             case .ready:
-                let ask = "GET /api/screen?width=\(self.width)&acks=2&audio=\(self.hears ? 1 : 0) HTTP/1.1\r\nHost: \(self.host):\(self.port)\r\nAuthorization: Bearer \(self.token)\r\n\r\n"
+                let ask = "GET /api/screen?width=\(self.width)&acks=2&audio=\(self.hears ? 1 : 0)&windows=1 HTTP/1.1\r\nHost: \(self.host):\(self.port)\r\nAuthorization: Bearer \(self.token)\r\n\r\n"
                 connection.send(content: Data(ask.utf8), completion: .contentProcessed { _ in })
                 self.readHead(Data())
             // Waiting means "not now": the caller tries again with a new link.
@@ -243,7 +244,7 @@ final class ScreenLink: @unchecked Sendable {
             if player == nil { player = SoundPlayer() }
             player?.play(data)
         case .notice:
-            if let text = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["notice"] as? String { onNotice(text) }
+            onNews(Wire.object(data))
         case .frame(let key):
             // It arrived. The Mac paces itself by this, not by when it's shown.
             put(Input(t: "got", c: packet.captured))
@@ -257,6 +258,94 @@ final class ScreenLink: @unchecked Sendable {
                 frames = 0; bytes = 0; delays = 0; since = now
             }
         }
+    }
+}
+
+/// A window that can be shown by itself. `state` says why it can't be seen on the Mac right now, such as "Minimised". Titles can be private: show them, but never store or log them.
+struct MacWindow: Equatable, Identifiable { var id: UInt64, title: String, detail = "", state: String? = nil }
+/// An app whose windows can be shown by themselves. `note` says why there are none.
+struct MacApp: Equatable, Identifiable { var id: String, name: String, windows: [MacWindow] = [], note: String? = nil }
+/// What the picture shows: one window, or with `window` 0 the whole screen. `again`: a window with a problem may still be brought back.
+struct MacView: Equatable { var window: UInt64 = 0, app = "", title = "", detail = "", problem: String? = nil, again = false }
+/// The room for the picture: in points, and its width in pixels.
+struct PictureArea: Equatable { var w: Int, h: Int, px: Int }
+
+/// Chooses between the Mac's whole screen and a single window of VS Code or Chrome. The Mac does the work: it brings the window forward,
+/// gives it the shape of this phone's picture, and puts it back afterwards. An older Mac app says nothing about windows, and then `apps`
+/// stays nil and no buttons show.
+@Observable final class WindowPicker {
+    private(set) var apps: [MacApp]?
+    private(set) var view = MacView()
+    /// The app whose windows are listed for choosing.
+    private(set) var list: MacApp?
+    /// The name of what was chosen, until it shows.
+    private(set) var opening: String?
+    var note: String?
+    /// The app that was tapped, while the Mac looks up its windows.
+    @ObservationIgnored private var asked: String?
+    @ObservationIgnored private var wanted: UInt64 = 0
+    @ObservationIgnored private var area: PictureArea?
+    @ObservationIgnored private let send: (Input) -> Void
+
+    init(send: @escaping (Input) -> Void) { self.send = send }
+
+    /// A new connection. What was chosen before is asked for again, once the Mac says that it can.
+    func connecting() { apps = nil; asked = nil; opening = nil; list = nil }
+
+    /// The app's only window opens at once. With more, they're listed. Tapping the app that's showing lists its others.
+    func tap(_ app: String) { note = nil; asked = app; send(Input(t: "windows")) }
+
+    func choose(_ window: MacWindow) {
+        list = nil; note = nil
+        if window.id == view.window, view.problem == nil { return }
+        wanted = window.id; opening = window.title
+        show()
+    }
+    func whole() {
+        list = nil; note = nil; asked = nil; opening = nil; wanted = 0
+        if view.window != 0 { show() }
+    }
+    func again() { if view.window != 0 { wanted = view.window; opening = view.title; show() } }
+    func closeList() { list = nil }
+
+    /// The picture has another shape, because the phone was turned or the controls were hidden. The window follows.
+    func resized(_ now: PictureArea) {
+        guard now != area, now.w > 0, now.h > 0 else { return }
+        area = now
+        if wanted != 0, apps != nil, view.problem == nil { show() }
+    }
+
+    private func show() { if let area { send(Input(t: "show", x: Double(area.w), y: Double(area.h), k: area.px, c: wanted)) } }
+
+    func heard(_ row: Wire.Object) {
+        let first = apps == nil
+        if let all = Self.apps(row) {
+            apps = all
+            list = list.flatMap { open in all.first { $0.id == open.id && !$0.windows.isEmpty } }
+            if let id = asked {
+                asked = nil
+                if let app = all.first(where: { $0.id == id }) {
+                    if app.windows.isEmpty { note = app.note } else if app.windows.count == 1 { choose(app.windows[0]) } else { list = app }
+                }
+            }
+            if first, wanted != 0 { return show() }      // back after a dropped connection
+        }
+        if let now = Self.view(row) { view = now; opening = nil; if now.window != 0 || wanted == 0 || !first { wanted = now.window } }
+        if let text = row["notice"] as? String, !text.isEmpty { note = text; opening = nil }
+    }
+
+    private static func filled(_ value: Any?) -> String? { (value as? String).flatMap { $0.isEmpty ? nil : $0 } }
+    private static func number(_ value: Any?) -> UInt64 { (value as? NSNumber)?.uint64Value ?? 0 }
+    private static func apps(_ row: Wire.Object) -> [MacApp]? {
+        (row["apps"] as? [Wire.Object])?.map { app in
+            MacApp(id: app["id"] as? String ?? "", name: app["name"] as? String ?? "", windows: (app["windows"] as? [Wire.Object] ?? []).map {
+                MacWindow(id: number($0["id"]), title: $0["title"] as? String ?? "", detail: $0["detail"] as? String ?? "", state: filled($0["state"]))
+            }.unique(\.id), note: filled(app["note"]))
+        }.unique(\.id)
+    }
+    private static func view(_ row: Wire.Object) -> MacView? {
+        (row["view"] as? Wire.Object).map { MacView(window: number($0["window"]), app: $0["app"] as? String ?? "", title: $0["title"] as? String ?? "", detail: $0["detail"] as? String ?? "",
+                                                   problem: filled($0["problem"]), again: $0["again"] as? Bool ?? false) }
     }
 }
 

@@ -4,7 +4,9 @@ enum Status: String { case needsYou, waitingAtMac, working, idle }
 enum PromptMode: String { case direct, copy, blocked }
 
 /// A prompt waiting on the Mac for Claude to finish. `held` says why it isn't sent by itself any more.
-struct Queued: Identifiable, Equatable { var id: String, text: String, held: String? }
+struct Trouble: Error { let text: String }
+
+struct Queued: Identifiable, Equatable { var id: String, text: String, held: String?; var files: [String] = [] }
 /// For a session this phone can't prompt yet: it can move here at once, after its turn, or is about to.
 enum Move: String { case ready, busy, pending }
 
@@ -22,6 +24,29 @@ struct Session: Identifiable, Equatable {
     var queue: [Queued] = []
     /// A command is running that can move to the background.
     var canBackground = false
+    /// Set while a turn, an agent or a waiting prompt is left. Between two turns the status can be idle for a moment.
+    var workingSince: Double?
+    /// The Mac's time of the last ending, and how it went: done, failed or stopped.
+    var finishedAt: Double?, outcome: String?
+    var isRunning: Bool { workingSince != nil || status == .working }
+}
+/// What was done since the person's last prompt. The Mac says only what the conversation proves.
+struct Recap: Equatable {
+    struct Tests: Equatable { var command: String, result: String, editsAfter: Bool }
+    var seconds: Double, outcome: String?, files: [String] = [], agents = 0, tests: Tests? = nil, question: String? = nil
+
+    var title: String { (outcome == "failed" ? "Stopped with an error after " : "Done in ") + Self.duration(seconds) }
+    var changed: String? { files.isEmpty ? nil : files.count == 1 ? "1 file changed" : "\(files.count) files changed" }
+    var tested: String? { tests.map { $0.result == "passed" ? "tests passed" : $0.result == "failed" ? "tests failed" : "tests ran, result unclear" } }
+    /// Only counts, never names or commands, so it can be in a notification.
+    var line: String {
+        let facts = [changed, tested.map { $0 + (tests?.editsAfter == true ? " before its last edits" : "") }, question == nil ? nil : "it has a question for you"].compactMap { $0 }.joined(separator: ", ")
+        return title + (facts.isEmpty ? "" : ". " + facts.prefix(1).uppercased() + facts.dropFirst())
+    }
+    static func duration(_ seconds: Double) -> String {
+        let minutes = Int((seconds / 60).rounded())
+        return seconds < 60 ? "\(max(1, Int(seconds.rounded()))) s" : minutes < 60 ? "\(minutes) min" : minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes / 60) h \(minutes % 60) min"
+    }
 }
 struct Choice: Equatable { var label: String, description: String? }
 struct Question: Equatable { var text: String, choices: [Choice], many: Bool }
@@ -50,6 +75,8 @@ struct MacState: Equatable {
     var macName = "Your Mac", readiness = Readiness(), sessions: [Session] = [], approvals: [Approval] = []
     /// The Mac's screen is locked.
     var locked = false
+    /// The Mac accepts photos, PDFs and text files. An older app there doesn't.
+    var takesFiles = false
     /// Percent, or nil when the Mac has no battery or an older app.
     var battery: Int?
     var lidClosed = false
@@ -76,7 +103,7 @@ struct MacState: Equatable {
     /// An agent is working, waiting for this phone, or about to start on a prompt that waits.
     var isBusy: Bool {
         !approvals.isEmpty || sessions.contains { s in
-            s.mode == .direct && (s.status == .working || s.status == .needsYou || s.move == .pending || s.queue.contains { $0.held == nil })
+            s.mode == .direct && (s.isRunning || s.status == .needsYou || s.move == .pending || s.queue.contains { $0.held == nil })
         }
     }
 }
@@ -219,8 +246,9 @@ enum Wire {
                                fromPhone: flag(s["startedFromPhone"]), updatedAt: s["updatedAt"] as? Double ?? 0, error: s["error"] as? String,
                                closed: flag(s["closed"]), note: s["note"] as? String, agents: s["agents"] as? Int ?? 0,
                                move: Move(rawValue: text(s["move"])), queue: list(s["queue"]).compactMap { q in
-                                   (q["id"] as? String).map { Queued(id: $0, text: text(q["text"]), held: q["held"] as? String) }
-                               }.unique(\.id), canBackground: flag(s["canBackground"]))
+                                   (q["id"] as? String).map { Queued(id: $0, text: text(q["text"]), held: q["held"] as? String, files: list(q["files"]).map { text($0["name"]) }) }
+                               }.unique(\.id), canBackground: flag(s["canBackground"]),
+                               workingSince: s["workingSince"] as? Double, finishedAt: s["finishedAt"] as? Double, outcome: s["outcome"] as? String)
             }.unique(\.id),
             approvals: list(json["approvals"]).compactMap { a in
                 guard let id = a["id"] as? String, let session = a["sessionId"] as? String else { return nil }
@@ -230,7 +258,7 @@ enum Wire {
                                              many: flag(q["multiSelect"]))
                                 })
             }.unique(\.id),
-            locked: flag(json["locked"]), battery: json["battery"] as? Int, lidClosed: flag(json["lidClosed"]),
+            locked: flag(json["locked"]), takesFiles: flag(json["files"]), battery: json["battery"] as? Int, lidClosed: flag(json["lidClosed"]),
             away: (json["away"] as? Object).map { a in
                 Away(on: flag(a["on"]), ready: flag(a["ready"]), steps: list(a["steps"]).compactMap { s in
                     (s["id"] as? String).map { Away.Step(id: $0, state: Away.State(rawValue: text(s["state"])) ?? .failed, title: text(s["title"]), text: text(s["text"])) }
@@ -239,6 +267,11 @@ enum Wire {
             notices: list(json["notices"]).compactMap { n in
                 (n["id"] as? String).map { MacNotice(id: $0, kind: text(n["kind"]), title: text(n["title"]), text: text(n["text"]), at: n["at"] as? Double ?? 0) }
             }.unique(\.id))
+    }
+
+    static func recap(_ json: Object) -> Recap {
+        Recap(seconds: json["seconds"] as? Double ?? 0, outcome: json["outcome"] as? String, files: json["files"] as? [String] ?? [], agents: json["agents"] as? Int ?? 0,
+              tests: (json["tests"] as? Object).map { Recap.Tests(command: text($0["command"]), result: text($0["result"]), editsAfter: flag($0["editsAfter"])) }, question: json["question"] as? String)
     }
 
     static func setup(_ json: Object) -> Setup {

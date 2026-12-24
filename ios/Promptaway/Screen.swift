@@ -10,6 +10,8 @@ final class Remote {
     private(set) var shape = 1.54
     private(set) var connected = false
     let voice = Dictation()
+    /// One window instead of the whole screen.
+    @ObservationIgnored private(set) var windows: WindowPicker!
     @ObservationIgnored let layer = ScreenLayer()
     @ObservationIgnored private(set) var keys: Keys!
     @ObservationIgnored private(set) var trackpad: Trackpad!
@@ -21,6 +23,7 @@ final class Remote {
     init(sound: Bool, remember: @escaping (Bool) -> Void) {
         self.sound = sound; self.remember = remember
         keys = Keys { [weak self] in self?.send($0) }
+        windows = WindowPicker { [weak self] in self?.send($0) }
         trackpad = Trackpad { [weak self] in self?.send($0) }
         picture = PictureTouch { [weak self] in self?.send($0) }
         picture.onFeel = { Buzz.feel($0) }
@@ -47,11 +50,12 @@ final class Remote {
     func run(_ make: (Bool) -> ScreenLink?) async {
         while !Task.isCancelled {
             guard let made = make(sound && !voice.listening) else { problem = "This phone isn’t paired."; return }
+            windows.connecting()
             link = made
             let layer = layer
             let ended = await made.run(show: { layer.show($0) },
                                        onSize: { [weak self] w, h in guard let self, h > 0 else { return }; problem = nil; connected = true; shape = Double(w) / Double(h); picture.shape = shape },
-                                       onStats: { [weak self] in self?.stats = $0 }, onNotice: { [weak self] in self?.notice = $0 })
+                                       onStats: { [weak self] in self?.stats = $0 }, onNews: { [weak self] in self?.heard($0) })
             link = nil
             if Task.isCancelled { return }
             problem = ended
@@ -60,7 +64,13 @@ final class Remote {
         }
     }
 
+    /// An older Mac app never says which apps it can show. Then only its notices count.
+    private func heard(_ row: Wire.Object) {
+        if windows.apps == nil, row["apps"] == nil { if let text = row["notice"] as? String { notice = text } } else { windows.heard(row) }
+    }
+
     #if DEBUG
+    func demo(_ row: Wire.Object) { heard(row) }
     /// Uses the controls by themselves, the way fingers would, for scripts/ios_live.sh.
     func demonstrate(_ second: Int) {
         let frame = picture.frame, t = second * 1000
@@ -73,7 +83,7 @@ final class Remote {
         default: break
         }
     }
-    func setDemo() { connected = true; stats = ScreenStats(fps: 58, delay: 74, kbps: 2900, width: 1568, height: 1018) }
+    func setDemo(shape: Double = 1.54) { connected = true; self.shape = shape; picture.shape = shape; stats = ScreenStats(fps: 58, delay: 74, kbps: 2900, width: 1568, height: 1018) }
     #endif
 }
 
@@ -116,6 +126,8 @@ struct MacScreen: View {
     @State private var deckShown = true
     @State private var saving = false
     @State private var attempt = 0
+    @State private var full = CGSize.zero
+    @Environment(\.displayScale) private var scale
     private struct Run: Equatable { var active: Bool, attempt: Int }
 
     private let more: Bool
@@ -128,14 +140,22 @@ struct MacScreen: View {
                 PictureView(remote: remote, deckShown: deck, again: { attempt += 1 }) { model.closeScreen() }
                     .overlay(alignment: .bottom) { if model.mac?.locked == true { LockCard(saving: $saving).transition(.move(edge: .bottom).combined(with: .opacity)) } }
                 if deck {
-                    DeckView(remote: remote, mode: $mode, more: more, onHide: { deckShown = false }) { model.closeScreen() }
+                    DeckView(remote: remote, mode: $mode, width: box.size.width, height: height(box.size.height), more: more, onHide: { deckShown = false }) { model.closeScreen() }
                         .frame(height: height(box.size.height)).transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
+            .overlay { WindowList(picker: remote.windows) }
             .overlay(alignment: .bottom) { if !deckShown, !saving, model.mac?.locked != true { ShowControls { deckShown = true } } }
-            .animation(Theme.bouncy, value: deck).animation(Theme.bouncy, value: model.mac?.locked)
+            .animation(Theme.ease, value: deck).animation(Theme.ease, value: model.mac?.locked)
         }
+        .background { Color.clear.onGeometryChange(for: CGSize.self, of: \.size) { full = $0 }.ignoresSafeArea(.keyboard) }
         .background(Color.black.ignoresSafeArea())
+        // The room a window should fill. While typing with the phone's keyboard it stays the same, so the Mac's window doesn't jump around.
+        .task(id: room) {
+            if remote.windows.view.window != 0, (try? await Task.sleep(for: .milliseconds(400))) == nil { return }
+            remote.windows.resized(room)
+        }
+        .task(id: remote.windows.note) { if remote.windows.note != nil, (try? await Task.sleep(for: .seconds(8))) != nil { remote.windows.note = nil } }
         .environment(\.colorScheme, .dark).dynamicTypeSize(...DynamicTypeSize.xxLarge)
         .statusBarHidden().persistentSystemOverlays(.hidden).defersSystemGestures(on: .all)
         .task(id: Run(active: phase != .background, attempt: attempt)) {
@@ -166,7 +186,9 @@ struct MacScreen: View {
     }
 
     /// Half and half. On a phone held sideways, half is too little for keys.
-    private func height(_ all: CGFloat) -> CGFloat { mode == .type ? 170 : max(all * 0.5, min(238, all * 0.62)) }
+    private func height(_ all: CGFloat) -> CGFloat { mode == .type ? 170 : keysHeight(all) }
+    private func keysHeight(_ all: CGFloat) -> CGFloat { max(all * 0.5, min(238, all * 0.62)) }
+    private var room: PictureArea { PictureArea(w: Int(full.width), h: Int(full.height - (deckShown ? keysHeight(full.height) : 0)), px: Int(full.width * scale)) }
 }
 
 private struct ShowControls: View {
@@ -174,7 +196,7 @@ private struct ShowControls: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 8) { GlyphIcon(.show).frame(width: 18, height: 18); Text("Controls").font(Deck.font(14)) }.padding(.horizontal, 18).frame(height: 44)
-        }.buttonStyle(Lit(back: Deck.top.opacity(0.88), corner: 22)).padding(.bottom, 14).accessibilityLabel("Show controls")
+        }.buttonStyle(Lit(back: Deck.top.opacity(0.88), corner: 14)).padding(.bottom, 14).accessibilityLabel("Show controls")
     }
 }
 
@@ -207,29 +229,31 @@ private struct PictureView: View {
                 } else { TrackpadTouches(trackpad: remote.trackpad, send: remote.send) { _, on in if holding != on { holding = on } } }
             }
             .onChange(of: box.size, initial: true) { touch.resized(box.size) }
+            .onChange(of: remote.windows.view.window) { touch.fit() }
         }
         .clipped()
+        .overlay { if remote.problem == nil { WindowStatus(picker: remote.windows) } }
         .overlay(alignment: .top) {
             HStack(alignment: .top, spacing: 8) {
                 Button(action: onClose) { GlyphIcon(.close).frame(width: 20, height: 20).frame(width: 40, height: 40) }.buttonStyle(Lit(back: Deck.top.opacity(0.85))).accessibilityLabel("Close Mac screen")
                 ZStack { Color.clear.frame(height: 1); message }.frame(maxWidth: .infinity)
                 if touch.zoom > 1.01 {
-                    Button { withAnimation(Theme.bouncy) { touch.fit() } } label: { HStack(spacing: 6) { GlyphIcon(.fit).frame(width: 16, height: 16); Text("Fit").font(Deck.font(13)) }.padding(.horizontal, 12).frame(height: 40) }
-                        .buttonStyle(Lit(back: Deck.top.opacity(0.85))).accessibilityLabel("Show the whole screen")
+                    Button { withAnimation(Theme.ease) { touch.fit() } } label: { HStack(spacing: 6) { GlyphIcon(.fit).frame(width: 16, height: 16); Text("Fit").font(Deck.font(13)) }.padding(.horizontal, 12).frame(height: 40) }
+                        .buttonStyle(Lit(back: Deck.top.opacity(0.85))).accessibilityLabel("Show the whole picture")
                 } else { Color.clear.frame(width: 40, height: 1) }
             }.padding(10)
         }
     }
 
     @ViewBuilder private var message: some View {
-        if let text = remote.problem ?? remote.notice {
+        if let text = remote.problem ?? remote.notice ?? remote.windows.note {
             VStack(alignment: .leading, spacing: 8) {
                 Text(text).font(Deck.font(14, 400)).fixedSize(horizontal: false, vertical: true)
                 // A dropped connection is already being tried again.
-                if remote.problem == nil { Button("OK") { remote.notice = nil }.font(Deck.font(14, 600)).frame(minHeight: 32) }
+                if remote.problem == nil { Button("OK") { remote.notice = nil; remote.windows.note = nil }.font(Deck.font(14, 600)).frame(minHeight: 32) }
                 else if text != ScreenLink.dropped { Button("Try again") { remote.problem = nil; again() }.font(Deck.font(14, 600)).frame(minHeight: 32) }
             }
-            .foregroundStyle(Deck.onLamp).buttonStyle(.plain).padding(.horizontal, 16).padding(.vertical, 10).background(Deck.lamp, in: RoundedRectangle(cornerRadius: 16, style: .continuous)).frame(maxWidth: 560)
+            .foregroundStyle(Deck.onLamp).buttonStyle(.plain).padding(.horizontal, 16).padding(.vertical, 10).background(Deck.lamp, in: RoundedRectangle(cornerRadius: 14, style: .continuous)).frame(maxWidth: 560)
         } else if holding, !deckShown { HoldingNote() }
     }
 }
@@ -254,7 +278,7 @@ private struct LockCard: View {
                 quiet("Type your Mac’s login password once. It’s saved only on this phone, and only \(Vault.way == "passcode" ? "this phone’s passcode" : "\(Vault.way) or this phone’s passcode") can read it back. Your Mac types it only at its lock screen and doesn’t keep it.")
                 SecureField("", text: $password, prompt: Text("Mac password").foregroundStyle(Deck.soft)).font(Deck.font(16, 400)).foregroundStyle(Deck.ink).tint(Deck.lamp).focused($focused)
                     .textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.done).onSubmit(save).accessibilityLabel("Mac password")
-                    .padding(.horizontal, 16).padding(.vertical, 13).background(Deck.key, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .padding(.horizontal, 16).padding(.vertical, 13).background(Deck.key, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 HStack(spacing: 8) {
                     button("Not now", main: false) { saving = false; password = "" }
                     button("Save", main: true, action: save).disabled(password.isEmpty).opacity(password.isEmpty ? 0.4 : 1)
@@ -265,13 +289,13 @@ private struct LockCard: View {
             if !saving { Text("After a restart, someone has to sign in at the Mac once.").font(Deck.font(12, 400)).foregroundStyle(Deck.soft) }
         }
         .padding(.horizontal, 20).padding(.vertical, 18).frame(maxWidth: 460, alignment: .leading)
-        .background(Deck.top.opacity(0.94), in: RoundedRectangle(cornerRadius: 26, style: .continuous)).padding(12)
+        .background(Deck.top.opacity(0.94), in: RoundedRectangle(cornerRadius: 20, style: .continuous)).padding(12)
         .onDisappear { saving = false; password = "" }
     }
 
     private func quiet(_ text: String) -> some View { Text(text).font(Deck.font(14, 400)).foregroundStyle(Deck.soft).fixedSize(horizontal: false, vertical: true) }
     private func button(_ text: String, main: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Text(text).font(Deck.font(15)).padding(.horizontal, 20).frame(maxWidth: .infinity, minHeight: 48) }.buttonStyle(Lit(back: main ? Deck.lamp : Deck.key, front: main ? Deck.onLamp : Deck.ink, corner: 24))
+        Button(action: action) { Text(text).font(Deck.font(15)).padding(.horizontal, 20).frame(maxWidth: .infinity, minHeight: 48) }.buttonStyle(Lit(back: main ? Deck.lamp : Deck.key, front: main ? Deck.onLamp : Deck.ink, corner: 14))
     }
     private func save() {
         guard !password.isEmpty else { return }

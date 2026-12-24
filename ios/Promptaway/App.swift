@@ -9,9 +9,9 @@ struct PromptawayApp: App {
             Root()
                 .environment(model)
                 .foregroundStyle(Theme.ink)
-                .tint(Theme.dusk)
-                // Only fills in the pairing screen. The person still has to agree there.
-                .onOpenURL { if let link = PairLink.parse($0.absoluteString) { model.link = link } }
+                .tint(Theme.ink)
+                // A pairing link only fills in the pairing screen. The person still has to agree there.
+                .onOpenURL { if let id = LiveNote.session(in: $0) { model.show(id) } else if let link = PairLink.parse($0.absoluteString) { model.link = link } }
         }
     }
 }
@@ -42,6 +42,7 @@ struct Root: View {
             Theme.surface.ignoresSafeArea()
             if model.pairing == nil || model.link != nil { PairScreen() } else if let remote = model.remote { MacScreen(remote: remote) } else { Panes() }
             Notice()
+            if model.pairing != nil, model.link == nil, model.remote == nil { Around(sessions: model.online ? model.mac?.sessions ?? [] : []) }
         }
         // The one connection to the Mac lives exactly as long as the app is on screen.
         .task(id: Connection(active: phase != .background, pairing: model.pairing, open: model.openId)) {
@@ -82,16 +83,16 @@ private struct Panes: View {
                     let list: CGFloat = box.size.width >= 840 ? 344 : 296, hidden = model.listHidden
                     HStack(spacing: 0) {
                         // The list keeps its full width and slides out, so its text never rewraps on the way.
-                        Home(twoPane: true) { model.listHidden = true }.frame(width: list).environment(\.covered, hidden)
+                        Home(twoPane: true) { model.listHidden = true }.frame(width: list).overlay(alignment: .trailing) { Theme.line.frame(width: 1).ignoresSafeArea() }.environment(\.covered, hidden)
                             .frame(width: hidden ? 0 : list, alignment: .trailing).clipped().allowsHitTesting(!hidden).accessibilityHidden(hidden)
                         Group { if let id = model.openId { Chat(id: id, back: nil).id(id) } else { Inbox() } }
                             .padding(.leading, hidden ? 56 : 0).frame(maxWidth: .infinity)
                             .overlay(alignment: .topLeading) { if hidden { ShowList().padding(8) } }
-                    }.animation(Theme.bouncy, value: hidden)
+                    }.animation(Theme.ease, value: hidden)
                 } else { single(box.size.width) }
             }
         }
-        .animation(Theme.bouncy, value: offline)
+        .animation(Theme.ease, value: offline)
         .sheet(isPresented: $model.showsMac) { MacSheet() }
         // Waits a moment, so a quick reconnect when the app opens doesn't flash a warning.
         .task(id: model.online) {
@@ -111,7 +112,7 @@ private struct Panes: View {
                     .accessibilityAction(.escape, back)
             }
         }
-        .animation(Theme.bouncy, value: model.openId == nil)
+        .animation(Theme.ease, value: model.openId == nil)
         .onChange(of: model.openId) { drag = 0 }
     }
 
@@ -120,7 +121,7 @@ private struct Panes: View {
         Color.clear.frame(width: 22).contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 8, coordinateSpace: .global)
                 .onChanged { drag = max(0, $0.translation.width) }
-                .onEnded { end in if end.predictedEndTranslation.width > width / 2 { back() } else { withAnimation(Theme.bouncy) { drag = 0 } } })
+                .onEnded { end in if end.predictedEndTranslation.width > width / 2 { back() } else { withAnimation(Theme.ease) { drag = 0 } } })
             .accessibilityHidden(true)
     }
 
@@ -130,14 +131,14 @@ private struct Panes: View {
     }
 }
 
-/// Brings the list back. A lamp dot says that a session you can't see is waiting for you.
+/// Brings the list back. A solid dot says that a session you can't see is waiting for you.
 private struct ShowList: View {
     @Environment(AppModel.self) private var model
     var body: some View {
         let waiting = (model.mac?.sessions ?? []).contains { $0.id != model.openId && ($0.status == .needsYou || $0.status == .waitingAtMac) }
         Button { model.listHidden = false } label: {
             Icon(.panel).frame(width: 24, height: 24).frame(width: 48, height: 48).contentShape(Rectangle())
-                .overlay(alignment: .topTrailing) { if waiting { Circle().fill(Theme.lamp).frame(width: 11, height: 11).padding(7) } }
+                .overlay(alignment: .topTrailing) { if waiting { Circle().fill(Theme.ink).frame(width: 11, height: 11).padding(7) } }
         }.buttonStyle(.plain).accessibilityLabel(waiting ? "Show sessions. One needs you" : "Show sessions")
     }
 }
@@ -147,11 +148,12 @@ private struct OfflineBanner: View {
     @Environment(\.openURL) private var openURL
     var body: some View {
         HStack(spacing: 12) {
-            Text(text).face(.body).frame(maxWidth: .infinity, alignment: .leading)
-            if model.blocked { Pill(text: "Settings", tone: .lamp) { openURL(URL(string: UIApplication.openSettingsURLString)!) } }
+            Icon(.warn).frame(width: 20, height: 20)
+            Text(text).face(.medium).frame(maxWidth: .infinity, alignment: .leading)
+            if model.blocked { Pill(text: "Settings", tone: .main) { openURL(URL(string: UIApplication.openSettingsURLString)!) } }
         }
-        .foregroundStyle(Theme.onLamp).padding(.horizontal, 20).padding(.vertical, 10)
-        .background(Theme.lampTint.ignoresSafeArea(edges: [.top, .horizontal]))
+        .padding(.horizontal, 20).padding(.vertical, 12)
+        .background(Theme.low.ignoresSafeArea(edges: [.top, .horizontal]))
     }
     private var text: String {
         if model.blocked { return "iOS is blocking your local network, so this phone can’t reach your Mac." }
@@ -166,13 +168,13 @@ private struct Notice: View {
         ZStack {
             if let text = model.notice {
                 Text(text).face(.medium).foregroundStyle(Theme.surface).padding(.horizontal, 16).padding(.vertical, 12)
-                    .background(Theme.ink, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .padding(.horizontal, 16).padding(.bottom, 80)
+                    .background(Theme.ink, in: RoundedRectangle(cornerRadius: Theme.corner, style: .continuous))
+                    .padding(.horizontal, 16).padding(.bottom, 88)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .onTapGesture { model.notice = nil }
             }
         }
-        .animation(Theme.bouncy, value: model.notice)
+        .animation(Theme.ease, value: model.notice)
         .task(id: model.notice) {
             guard let text = model.notice else { return }
             AccessibilityNotification.Announcement(text).post()

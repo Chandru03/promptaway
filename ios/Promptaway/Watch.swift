@@ -1,17 +1,14 @@
-import BackgroundTasks
 import UIKit
 import UserNotifications
 
-/// Says when Claude needs an answer while the app is out of sight, but only while an agent works or waits.
-/// iOS has nothing like Android's service. From iOS 26 an app may ask to finish something it started, which shows on the Lock Screen
-/// while it runs and which iOS or the person can end. Before that, and if it's refused, about half a minute is left.
+/// Says when Claude needs an answer or a chosen session is done just after the app was left, and shows the agents at work.
+/// iOS pauses the app about half a minute later. More time would need a task that iOS shows in the Dynamic Island beside our crabs, and Hariharan didn't want that.
 @MainActor
 final class Watch: NSObject, UNUserNotificationCenterDelegate {
     /// Long enough for a prompt that was just sent to reach Claude, and for the next queued one to start.
     private static let linger = 20.0
     private static let giveUp = 2 * 60 * 60.0
-    private static let alert = "answers"
-    private static let name = (Bundle.main.bundleIdentifier ?? "") + ".watch.now"
+    private static let alert = "answers", done = "done", failed = "failed"
     private static var center: UNUserNotificationCenter { .current() }
 
     /// A notification was tapped: the session to show, or nothing for the list.
@@ -19,11 +16,20 @@ final class Watch: NSObject, UNUserNotificationCenterDelegate {
     var onMac: () -> Void = {}
     var wasTold: (String) -> Bool = { _ in false }, told: (String) -> Void = { _ in }
 
+    /// The last ending known of a session whose bell is on. Nil when it's off.
+    var bell: (String) -> Double? = { _ in nil }
+    /// A session with its bell on ended: when, and whether that's worth a recap.
+    var ended: (String, Double, Bool) -> Void = { _, _, _ in }
+
     private var api: MacApi?
     private var job: Task<Void, Never>?, ending: Task<Void, Never>?
     private var grace = UIBackgroundTaskIdentifier.invalid
-    private var longer: BGTask?, registered = false, asked = false
-    private var seen: Set<String> = [], shown: Set<String> = []
+    private var seen: Set<String> = [], shown: Set<String> = [], telling: Set<String> = []
+    /// Sessions that worked since the app was left. Finished ones stay in the list, so it reads as progress.
+    private var met: Set<String> = []
+    private var live: Live?
+    private let view = LiveView()
+    private var hidden = "An agent needs you"
 
     override init() { super.init(); Self.center.delegate = self }
 
@@ -34,77 +40,44 @@ final class Watch: NSObject, UNUserNotificationCenterDelegate {
     static func isSilent() async -> Bool { await center.notificationSettings().authorizationStatus == .denied }
 
     /// Call while the app is still in front. The requests in `seen` were already on screen, so they make no sound.
-    func prepare(_ api: MacApi, seen: [String]) {
+    func prepare(_ api: MacApi, _ mac: MacState) {
         guard job == nil else { return }        // coming back also passes through here
         self.api = api
-        self.seen.formUnion(seen)
-        requestLonger()
+        seen.formUnion(mac.approvals.map(\.id))
+        live = glance(mac)
+        if let live { view.show(live.note) }
     }
 
     func start() {
         guard let api, job == nil else { return }
-        grace = UIApplication.shared.beginBackgroundTask { [weak self] in MainActor.assumeIsolated { self?.graceOver() } }
+        grace = UIApplication.shared.beginBackgroundTask { [weak self] in MainActor.assumeIsolated { self?.finish() } }
         job = Task {
-            if await Self.center.notificationSettings().authorizationStatus == .authorized { await watch(api) }
+            if await Self.center.notificationSettings().authorizationStatus == .authorized || view.isShown { await watch(api) }
             if !Task.isCancelled { finish() }
         }
     }
 
     /// The person is back, so nothing needs saying.
     func stop() {
-        finish()
-        seen = []; shown = []
+        finish(back: true)
+        seen = []; shown = []; met = []; live = nil
         Self.center.removeDeliveredNotifications(withIdentifiers: [Self.alert])
     }
 
-    private func finish(done: Bool = true) {
+    /// The session is open now, so its notification has done its work.
+    func forget(_ session: String) { Self.center.removeDeliveredNotifications(withIdentifiers: [Self.done + "." + session]) }
+
+    private func finish(back: Bool = false) {
         api = nil
         job?.cancel(); job = nil
         ending?.cancel(); ending = nil
-        if asked { asked = false; BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.name) }
-        longer?.setTaskCompleted(success: done); longer = nil
-        endGrace()
-    }
-
-    /// iOS is about to pause the app. End cleanly, unless it has granted more time.
-    private func graceOver() { if longer == nil { finish() } else { endGrace() } }
-    private func endGrace() {
-        guard grace != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(grace)
+        let rest = grace
         grace = .invalid
-    }
-
-    // MARK: More time
-
-    private func requestLonger() {
-        #if !targetEnvironment(macCatalyst)
-        guard #available(iOS 26, *), !asked, longer == nil else { return }
-        if !registered {
-            registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.name, using: .main) { [weak self] task in
-                MainActor.assumeIsolated { if let self { self.granted(task) } else { task.setTaskCompleted(success: true) } }
-            }
+        // iOS may pause the app right after this, so the Lock Screen comes first.
+        Task {
+            if back { await view.end() } else { await view.leave(over: live?.isOver == true) }
+            if rest != .invalid { UIApplication.shared.endBackgroundTask(rest) }
         }
-        let request = BGContinuedProcessingTaskRequest(identifier: Self.name, title: "Claude is working", subtitle: "You’ll be told if it needs you")
-        request.strategy = .fail        // now or not at all
-        do { try BGTaskScheduler.shared.submit(request); asked = true } catch { NSLog("Watch: no extra time (%@)", "\(error)") }
-        #endif
-    }
-
-    private func granted(_ task: BGTask) {
-        guard asked else { return task.setTaskCompleted(success: true) }       // the person came back meanwhile
-        asked = false; longer = task
-        task.expirationHandler = { [weak self] in DispatchQueue.main.async { MainActor.assumeIsolated { if self?.longer === task { self?.finish(done: false) } } } }
-        #if !targetEnvironment(macCatalyst)
-        guard #available(iOS 26, *), let task = task as? BGContinuedProcessingTask else { return }
-        // iOS ends a task whose progress stands still. Nobody knows how long Claude needs, so it shows the time that has passed.
-        task.progress.totalUnitCount = Int64(Self.giveUp / 5)
-        Task { [weak self] in
-            while self?.longer === task, task.progress.completedUnitCount < task.progress.totalUnitCount {
-                task.progress.completedUnitCount += 1
-                try? await Task.sleep(for: .seconds(5))
-            }
-        }
-        #endif
     }
 
     // MARK: Watching
@@ -131,8 +104,50 @@ final class Watch: NSObject, UNUserNotificationCenterDelegate {
         guard !Task.isCancelled else { return }
         await tell(mac.approvals)
         _ = await tell(mac.notices)
+        LiveView.board(Live.board(mac.sessions))
+        if let now = glance(mac), now != live {
+            live = now
+            await view.update(now.note)
+        }
+        for session in mac.sessions where session.mode == .direct { tell(session) }
         if mac.needsWatching { ending?.cancel(); ending = nil }
         else if ending == nil { ending = Task { if (try? await Task.sleep(for: .seconds(Self.linger))) != nil { finish() } } }
+    }
+
+    private func glance(_ mac: MacState) -> Live? {
+        let mine = mac.sessions.filter { $0.mode == .direct }
+        met.formUnion(mine.filter { $0.isRunning || $0.status == .needsYou }.map(\.id))
+        return Live.of(mine.filter { met.contains($0.id) })
+    }
+
+    /// Shown instead of the text when previews are hidden, which is how iOS starts out on a locked phone. The title is hidden too.
+    private func setHidden() {
+        Self.center.setNotificationCategories(Set([(Self.alert, hidden), (Self.done, "An agent is done"), (Self.failed, "An agent stopped with an error")].map {
+            UNNotificationCategory(identifier: $0.0, actions: [], intentIdentifiers: [], hiddenPreviewsBodyPlaceholder: $0.1)
+        }))
+    }
+
+    /// Says that a session with its bell on is done. The times are the Mac's, so an ending during a lost connection still counts.
+    private func tell(_ session: Session) {
+        guard let known = bell(session.id) else { return }
+        if session.isRunning { forget(session.id) }
+        guard let end = session.finishedAt, end > known, let api, telling.insert(session.id).inserted else { return }
+        Task {
+            defer { telling.remove(session.id) }
+            // Stopping Claude yourself is no news.
+            guard session.outcome == "done" || session.outcome == "failed" else { return ended(session.id, end, false) }
+            var recap: Recap?
+            if case .ok(let json) = await api.recap(session.id), let found = json["recap"] as? Wire.Object { recap = Wire.recap(found) }
+            guard job != nil else { return }        // the person came back meanwhile, and the app says it itself
+            ended(session.id, end, true)
+            guard await Self.center.notificationSettings().authorizationStatus == .authorized else { return }
+            setHidden()
+            let failed = session.outcome == "failed", content = UNMutableNotificationContent()
+            content.title = session.title; content.body = recap?.line ?? (failed ? "Stopped with an error" : "Done")
+            content.categoryIdentifier = failed ? Self.failed : Self.done
+            content.userInfo = ["session": session.id]; content.sound = .default
+            try? await Self.center.add(UNNotificationRequest(identifier: Self.done + "." + session.id, content: content, trigger: nil))
+        }
     }
 
     /// One notification for everything waiting. It makes a sound only for a request the person hasn't been told about.
@@ -143,8 +158,7 @@ final class Watch: NSObject, UNUserNotificationCenterDelegate {
         shown = ids; seen.formUnion(ids)
         guard let alert = Alert.of(approvals) else { return Self.center.removeDeliveredNotifications(withIdentifiers: [Self.alert]) }
         if !fresh, !before.isEmpty, await !Self.center.deliveredNotifications().contains(where: { $0.request.identifier == Self.alert }) { return }      // swiped away
-        // Shown instead of the text when previews are hidden, which is how iOS starts out on a locked phone. The title is hidden too.
-        Self.center.setNotificationCategories([UNNotificationCategory(identifier: Self.alert, actions: [], intentIdentifiers: [], hiddenPreviewsBodyPlaceholder: alert.hidden)])
+        hidden = alert.hidden; setHidden()
         let content = UNMutableNotificationContent()
         content.title = alert.title; content.body = alert.text
         content.categoryIdentifier = Self.alert

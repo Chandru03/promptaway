@@ -1,8 +1,6 @@
 import Network
 import SwiftUI
 
-struct Trouble: Error { let text: String }
-
 /// Everything the screens show.
 @MainActor @Observable
 final class AppModel {
@@ -21,6 +19,11 @@ final class AppModel {
     private(set) var unsent: [Unsent] = []
     /// iOS is keeping the app off the local network.
     private(set) var blocked = false
+    /// Sessions with their bell on, and those that finished without being looked at since.
+    private(set) var bells: Set<String> = []
+    private(set) var unread: Set<String> = []
+    /// What the open session did, shown once after it finished.
+    var recap: Recap?
     var link: PairLink?
     /// A short message at the bottom of the screen.
     var notice: String?
@@ -28,6 +31,10 @@ final class AppModel {
     var showsMac = false
     /// Half-written prompts, kept per session.
     var typed: [String: String] = [:]
+    /// Files picked for those prompts.
+    private(set) var attached: [String: [Attachment]] = [:]
+    /// Why the last one couldn't be added.
+    var fileProblem: [String: String] = [:]
     /// The person was asked about notifications, and said no.
     private(set) var isSilent = false
     /// The session list beside a conversation on a wide screen. Remembered between visits.
@@ -48,15 +55,18 @@ final class AppModel {
         pairing = storage.pairing
         unsent = storage.unsent
         listHidden = storage.listHidden
+        bells = Set(storage.tell.keys); unread = storage.unread
         network.pathUpdateHandler = { [weak self] path in
             guard path.status == .satisfied else { return }
             MainActor.assumeIsolated { self?.rest?.cancel() }
         }
         network.start(queue: .main)
-        watch.onOpen = { [weak self] id in self?.closeScreen(); self?.showsMac = false; self?.open(id) }
+        watch.onOpen = { [weak self] id in self?.show(id ?? "") }
         watch.onMac = { [weak self] in self?.closeScreen(); self?.showsMac = true }
         watch.wasTold = { [storage] in storage.told.contains($0) }
         watch.told = { [storage] in storage.told.append($0) }
+        watch.bell = { [storage] in storage.tell[$0] }
+        watch.ended = { [weak self] id, end, worth in self?.ended(id, end, worth) }
     }
 
     #if DEBUG
@@ -68,6 +78,7 @@ final class AppModel {
         talk = Conversation().loaded(items)
     }
     func setDemo(listHidden: Bool) { self.listHidden = listHidden }
+    func setDemo(bells: Set<String>, unread: Set<String>, recap: Recap?) { self.bells = bells; self.unread = unread; self.recap = recap }
     func forgetDemo() { pairing = nil; mac = nil; online = false }
     #endif
 
@@ -114,7 +125,10 @@ final class AppModel {
         }
         switch event {
         case .state(let state):
+            if state.takesFiles, mac?.takesFiles == false { fileProblem = [:] }        // the Mac was updated meanwhile, so "update it first" no longer holds
             if state != mac { mac = state }
+            LiveView.board(Live.board(state.sessions))
+            heed(state)
             for one in await watch.tell(state.notices) { notice = one.title }      // notifications are off, so say it here
         case .items(let id, let items): if id == openId { await update { $0.added(items) } }
         case .draft(let id, let reset, let text): if id == openId { await update { $0.drafted(reset: reset, text) } }
@@ -124,12 +138,47 @@ final class AppModel {
         }
     }
 
+    // MARK: Endings
+
+    /// Switches the bell of a session. Something it finished before doesn't count.
+    func ring(_ session: Session, _ on: Bool) {
+        storage.tell[session.id] = on ? session.finishedAt ?? 0 : nil
+        bells = Set(storage.tell.keys)
+        notice = !on ? "You won’t be told when this is done" : isSilent ? "You’ll see it here when this is done. Notifications are off for this app" : "You’ll see it here when this is done. After you leave, iOS lets the app tell you for only about 30 seconds"
+    }
+
+    /// Work that ended while the app is open, or while nothing was watching.
+    private func heed(_ mac: MacState) {
+        for session in mac.sessions {
+            if session.id == openId, session.isRunning, recap != nil { recap = nil }
+            guard let end = session.finishedAt, let known = storage.tell[session.id], end > known else { continue }
+            let worth = session.outcome == "done" || session.outcome == "failed"
+            ended(session.id, end, worth)
+            if !worth { continue }
+            if session.id == openId { Task { await recall(session.id) } } else { notice = "\(session.title): \(session.outcome == "failed" ? "stopped with an error" : "done")" }
+        }
+    }
+    private func ended(_ id: String, _ end: Double, _ worth: Bool) {
+        if storage.tell[id] != nil { storage.tell[id] = end }
+        if worth { storage.unread.insert(id); unread = storage.unread }
+    }
+
+    private func recall(_ id: String) async {
+        guard storage.unread.contains(id) else { return }
+        watch.forget(id)
+        guard let reply = await api?.recap(id), id == openId else { return }
+        if case .offline = reply { return }
+        // Refused means the Mac restarted, or the session is working again. Either way there's nothing to show.
+        storage.unread.remove(id); unread = storage.unread
+        if case .ok(let json) = reply, let found = json["recap"] as? Wire.Object { recap = Wire.recap(found) }
+    }
+
     // MARK: Out of sight
 
     /// The app is about to go out of sight. iOS only grants more time while the app is still in front.
     func leaving() {
         guard let api, let mac, mac.needsWatching || lastAct.timeIntervalSinceNow > -15 else { return }
-        watch.prepare(api, seen: mac.approvals.map(\.id))
+        watch.prepare(api, mac)
     }
     func left() { watch.start() }
     func returned() {
@@ -160,16 +209,22 @@ final class AppModel {
         case .refused(_, let message): notice = message
         case .offline: return
         }
-        if id == openId { loading = false }
+        if id == openId { loading = false; await recall(id) }
     }
 
     // MARK: Navigation
+
+    /// From a notification or the Live Activity: this session, or the list without one.
+    func show(_ id: String) {
+        guard pairing != nil else { return }
+        closeScreen(); showsMac = false; open(id.isEmpty ? nil : id)
+    }
 
     func open(_ id: String?) {
         guard id != openId else { return }
         visit += 1
         talk = Conversation()
-        setup = nil; agents = []
+        setup = nil; agents = []; recap = nil
         loading = id != nil && id != Self.new
         openId = id
     }
@@ -275,14 +330,42 @@ final class AppModel {
 
     // MARK: Prompts
 
+    /// The Mac takes files only through Tailscale, like its password. Says why not, or nil.
+    var whyNoFiles: String? {
+        if mac?.takesFiles != true { return "Update Promptaway on your Mac first. Then you can send photos and files." }
+        if !canUnlock { return "Files are only sent through Tailscale. Pair this phone over Tailscale to send them." }
+        return nil
+    }
+
+    /// Takes what the person picked. `key` is the session, or `new`.
+    func attach(_ data: Data, name: String, to key: String) async {
+        switch await Task.detached(operation: { Picked.read(data, name: name) }).value {
+        case .failure(let trouble): fileProblem[key] = trouble.text
+        case .success(let (file, data)):
+            if let problem = Attachment.full(attached[key] ?? [], adding: file.size) { fileProblem[key] = problem }
+            else if storage.shelf.put(file, data) { attached[key, default: []].append(file) }
+            else { fileProblem[key] = "This phone couldn’t keep “\(file.name)”. Its storage may be full." }
+        }
+    }
+    func detach(_ id: String, from key: String) { fileProblem[key] = nil; attached[key]?.removeAll { $0.id == id }; storage.shelf.remove([id]) }
+    func dropFiles(_ key: String) { fileProblem[key] = nil; storage.shelf.remove((attached.removeValue(forKey: key) ?? []).map(\.id)) }
+    func preview(_ id: String) -> Data? { storage.shelf.data(id) }
+
     func send(session: String?, folder: String? = nil, _ text: String, picks: Picks? = nil) {
-        save(unsent + [Unsent(session: session, folder: folder, text: text.trimmingCharacters(in: .whitespacesAndNewlines), picks: picks)])
+        let files = attached.removeValue(forKey: session ?? Self.new) ?? []
+        fileProblem[session ?? Self.new] = nil
+        save(unsent + [Unsent(session: session, folder: folder, text: text.trimmingCharacters(in: .whitespacesAndNewlines), picks: picks, files: files.isEmpty ? nil : files)])
         if session == nil { open(Self.new) }
         flush()
     }
 
-    func retry(_ id: String) { save(unsent.map { var u = $0; if u.id == id { u.failed = nil }; return u }); flush() }
-    func discard(_ id: String) { save(unsent.filter { $0.id != id }) }
+    /// The Mac may have lost the files meanwhile, so they go again. It ignores the ones it still has.
+    func retry(_ id: String) { change(id) { $0.failed = nil; $0.files = $0.files?.map { var f = $0; f.sent = false; return f } }; flush() }
+    func discard(_ id: String) {
+        storage.shelf.remove(unsent.first { $0.id == id }?.files?.map(\.id) ?? [])
+        save(unsent.filter { $0.id != id })
+    }
+    private func change(_ id: String, _ how: (inout Unsent) -> Void) { save(unsent.map { var u = $0; if u.id == id { how(&u) }; return u }) }
     private func save(_ list: [Unsent]) { unsent = list; storage.unsent = list }
 
     private func flush() {
@@ -292,24 +375,51 @@ final class AppModel {
         Task {
             defer { sending = false }
             while let next = unsent.first(where: { $0.failed == nil }), let api {
+                switch await sendFiles(next, api) {
+                case .done: break
+                case .refused(let why): change(next.id) { $0.failed = why }; continue
+                case .offline:
+                    // Live updates may still work, and then nothing else would try again.
+                    if online { try? await Task.sleep(for: .seconds(3)); if online { continue } }
+                    return
+                }
+                guard unsent.contains(where: { $0.id == next.id }) else { continue }       // removed while its files were on their way
                 var body: Wire.Object = ["id": next.id, "text": next.text]
+                if let files = next.files { body["files"] = files.map(\.id) }
                 if let picks = next.picks { body.merge(picks.body) { $1 } }
                 let reply: Reply
                 if let session = next.session { reply = await api.prompt(session, body) } else { body["folder"] = next.folder ?? ""; reply = await api.start(body) }
                 switch reply {
                 case .ok(let json):
                     guard let target = json["session"] as? String else { return }
-                    save(unsent.filter { $0.id != next.id })
+                    discard(next.id)
                     let from = next.session ?? Self.new
                     if target != next.session, openId == from {
                         if let half = typed.removeValue(forKey: from) { typed[target] = half }
+                        if let files = attached.removeValue(forKey: from) { attached[target] = files }
                         open(target)
                     }
-                case .refused(_, let message): save(unsent.map { var u = $0; if u.id == next.id { u.failed = message }; return u })
+                case .refused(_, let message): change(next.id) { $0.failed = message }
                 case .offline: return
                 }
             }
         }
+    }
+
+    private enum Way { case done, refused(String), offline }
+    private func sendFiles(_ prompt: Unsent, _ api: MacApi) async -> Way {
+        for file in prompt.files ?? [] where !file.sent {
+            if let why = whyNoFiles { return .refused(why) }
+            // Mobile networks use the same addresses, so without Tailscale the file could go to a stranger.
+            guard Reach.tunnelOn else { return .refused("Tailscale is off on this phone. Switch it on, then try again.") }
+            guard let data = storage.shelf.data(file.id) else { return .refused("“\(file.name)” is no longer on this phone. Remove this prompt and attach it again.") }
+            switch await api.send(file, data) {
+            case .ok: change(prompt.id) { $0.files = $0.files?.map { var f = $0; if f.id == file.id { f.sent = true }; return f } }
+            case .refused(_, let message): return .refused(message)
+            case .offline: return .offline
+            }
+        }
+        return .done
     }
 
     /// Closes a session where it's open on the Mac and carries on with the same conversation here. False if it failed.
@@ -370,7 +480,7 @@ final class AppModel {
         storage.pairing = nil       // also clears unsent prompts
         closeScreen()
         forgetPassword()
-        mac = nil; online = false; unsent = []; typed = [:]
+        mac = nil; online = false; unsent = []; typed = [:]; bells = []; unread = []
         watch.stop()
         open(nil)
         pairing = nil

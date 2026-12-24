@@ -2,8 +2,6 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- Watch.swift: staying connected for a while after the app is left, while Claude works. -->
-	<key>BGTaskSchedulerPermittedIdentifiers</key><array><string>$(PRODUCT_BUNDLE_IDENTIFIER).watch.*</string></array>
 	<key>CFBundleDevelopmentRegion</key><string>en</string>
 	<key>CFBundleDisplayName</key><string>Promptaway</string>
 	<key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
@@ -19,12 +17,16 @@
 	<key>LSRequiresIPhoneOS</key><true/>
 	<!-- The Mac serves plain HTTP. Tailscale encrypts it, and PairLink refuses any address outside private networks. -->
 	<key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>
-	<key>NSCameraUsageDescription</key><string>To scan the pairing code on your Mac.</string>
+	<key>NSCameraUsageDescription</key><string>To scan the pairing code on your Mac, and to take photos you add to a prompt.</string>
 	<key>NSFaceIDUsageDescription</key><string>To read your Mac’s password from this phone’s Keychain when you unlock your Mac.</string>
 	<key>NSMicrophoneUsageDescription</key><string>To turn what you say into text for your Mac, only while you tap the microphone.</string>
+	<!-- LiveView.swift: the agents on the Lock Screen and in the Dynamic Island. -->
+	<key>NSSupportsLiveActivities</key><true/>
 	<key>NSSpeechRecognitionUsageDescription</key><string>To turn what you say into text for your Mac.</string>
 	<key>NSLocalNetworkUsageDescription</key><string>To reach your Mac over Wi-Fi. Not needed with Tailscale.</string>
-	<key>UIAppFonts</key><array><string>google-sans.ttf</string></array>
+	<key>UIAppFonts</key><array><string>pinch-shutter.ttf</string><string>pinch-run.ttc</string><string>pinch-chase.ttc</string><string>pinch-relay.ttc</string><string>pinch-pile.ttc</string><string>pinch-need.ttc</string><string>pinch-done.ttc</string><string>pinch-error.ttc</string><string>pinch-rest.ttc</string><string>pinch-trot.ttc</string><string>google-sans.ttf</string></array>
+	<!-- Where the app leaves the counts for the widgets, see Board in LiveNote.swift. -->
+	<key>PromptawayGroup</key><string>$(AppIdentifierPrefix)com.promptaway.ios.$(DEVELOPMENT_TEAM).board</string>
 	<key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
 	<key>UILaunchScreen</key><dict><key>UIColorName</key><string>Surface</string></dict>
 	<key>UISupportedInterfaceOrientations</key>

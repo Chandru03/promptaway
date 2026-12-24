@@ -16,13 +16,15 @@ struct PairScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                LitWindow(ready: Readiness(awake: true, power: true, restart: true, reachable: true), on: model.link != nil, size: 88)
+                if scanning, model.link == nil {
+                    Scanner(onCode: scanned) { scanning = false; problem = "The camera couldn’t be opened. Paste the link instead." }
+                } else { PlayfulMac(lit: model.link != nil, linked: model.link != nil).frame(maxWidth: 290).frame(maxWidth: .infinity).padding(.bottom, 8) }
                 Text(model.pairing == nil ? "Pair this phone" : "Pair again?").face(.large).accessibilityAddTraits(.isHeader)
                 if let link = model.link { confirm(link) } else { find }
-                if let problem { Text(problem).face(.body).foregroundStyle(Theme.bad) }
+                if let problem { Fault(text: problem) }
                 if cameraRefused, model.link == nil { Pill(text: "Allow the camera in Settings", wide: true) { openURL(URL(string: UIApplication.openSettingsURLString)!) } }
             }
-            .padding(28).frame(maxWidth: 460).frame(maxWidth: .infinity)
+            .padding(24).frame(maxWidth: 460).frame(maxWidth: .infinity)
         }
         .defaultScrollAnchor(.center, for: .alignment).scrollBounceBehavior(.basedOnSize).scrollDismissesKeyboard(.interactively)
         // Checked again on return, because the person may have just switched it on.
@@ -33,7 +35,6 @@ struct PairScreen: View {
     @ViewBuilder private var find: some View {
         Text("On your Mac, open Promptaway from the menu bar and choose Pair a phone.").face(.body).foregroundStyle(Theme.soft)
         if scanning {
-            Scanner(onCode: scanned) { scanning = false; problem = "The camera couldn’t be opened. Paste the link instead." }
             Pill(text: "Close camera", wide: true) { scanning = false; problem = nil }
         } else {
             Pill(text: "Scan the code", tone: .main, wide: true) {
@@ -48,7 +49,7 @@ struct PairScreen: View {
         Field(text: $pasted, hint: "Or paste the link from your Mac")
             .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
             .onChange(of: pasted) { if let link = PairLink.parse(pasted) { problem = nil; model.link = link; pasted = "" } }
-        if pasted.count > 12 { Text("That isn’t a Promptaway pairing link. Use Copy link on your Mac.").face(.medium).foregroundStyle(Theme.bad) }
+        if pasted.count > 12 { Fault(text: "That isn’t a Promptaway pairing link. Use Copy link on your Mac.") }
     }
 
     @ViewBuilder private func confirm(_ link: PairLink) -> some View {
@@ -93,8 +94,8 @@ private struct TailscaleStep: View {
             // The App Store page shows Open when it's already installed.
             Pill(text: "Get or open Tailscale", tone: .plain) { openURL(URL(string: "https://apps.apple.com/app/tailscale/id1470499037")!) }
         }
-        .foregroundStyle(Theme.onLamp).padding(18).frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.lampTint, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .padding(20).frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.outer, style: .continuous)).inverted()
     }
 }
 
@@ -102,9 +103,9 @@ private struct TailscaleStep: View {
 private struct Scanner: View {
     let onCode: (String) -> Void, onProblem: () -> Void
     var body: some View {
-        Camera(onCode: onCode, onProblem: onProblem).frame(height: 300).frame(maxWidth: .infinity).background(Theme.panel)
-            .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-            .overlay { RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(Theme.lamp, lineWidth: 3).frame(width: 196, height: 196) }
+        Camera(onCode: onCode, onProblem: onProblem).frame(height: 300).frame(maxWidth: .infinity).background(Theme.tile)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.outer, style: .continuous))
+            .overlay { RoundedRectangle(cornerRadius: Theme.outer, style: .continuous).strokeBorder(.white, lineWidth: 2).frame(width: 196, height: 196) }
             .accessibilityElement().accessibilityLabel("Camera view")
     }
 }

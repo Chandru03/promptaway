@@ -27,9 +27,12 @@ struct MacApi {
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         return request
     }
-    private static func safe(_ part: String) -> String { part.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(.init(charactersIn: "-_.:"))) ?? "" }
+    private static let plain = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.:")
+    private static func safe(_ part: String) -> String { part.addingPercentEncoding(withAllowedCharacters: Self.plain) ?? "" }
 
     func messages(_ id: String) async -> Reply { await call(request("/api/sessions/\(Self.safe(id))/messages", timeout: 20)) }
+    /// What a session did since the last prompt. Refused while it's working, or when the Mac no longer knows.
+    func recap(_ id: String) async -> Reply { await call(request("/api/sessions/\(Self.safe(id))/recap", timeout: 8)) }
     func prompt(_ id: String, _ body: Wire.Object) async -> Reply { await post("/api/sessions/\(Self.safe(id))/prompt", body) }
     func start(_ body: Wire.Object) async -> Reply { await post("/api/sessions", body) }
     /// Closes a session where it's open on the Mac, so prompts work here. Closing can take the Mac 10 seconds.
@@ -49,6 +52,14 @@ struct MacApi {
     func change(_ id: String, _ picks: Picks) async -> Reply { await post("/api/sessions/\(Self.safe(id))/setup", picks.body) }
     func usage(_ session: String?, details: Bool) async -> Reply {
         await call(request("/api/usage?details=\(details ? 1 : 0)" + (session.map { "&session=\(Self.safe($0))" } ?? ""), timeout: 45))
+    }
+    /// Before the prompt that names it. The time limit counts only while nothing moves, so a large file on a slow link is fine.
+    func send(_ file: Attachment, _ data: Data) async -> Reply {
+        var request = request("/api/files/\(Self.safe(file.id))?name=\(Self.safe(file.name))", timeout: 30)
+        request.httpMethod = "POST"
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        request.httpBody = data
+        return await call(request)
     }
     func setup(folder: String) async -> Reply { await call(request("/api/setup?folder=\(Self.safe(folder))", timeout: 20)) }
     func pair(code: String, name: String) async -> Reply { await post("/api/pair", ["code": code, "name": name, "wantsToken": true]) }
