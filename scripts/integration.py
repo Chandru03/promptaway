@@ -153,7 +153,10 @@ try:
     check("copy continues after a restart", body.get("session") == copy and bool(wait(lambda: find(copy)["status"] == "idle" and texts(copy).upper().rstrip(". *").endswith("MANGO"))), body)
 finally:
     server.terminate()
-    if original: original.p.stdin.close(); original.p.wait(10)
+    if original:
+        original.p.stdin.close()
+        try: original.p.wait(10)
+        except subprocess.TimeoutExpired: original.p.kill()       # it has nothing left to do, but newer versions don't always close by themselves
     shutil.rmtree(work, ignore_errors=True)
 print("All integration checks passed" if not failed else f"{len(failed)} failed: {failed}")
 sys.exit(bool(failed))

@@ -104,7 +104,7 @@ fun Home(model: AppModel, modifier: Modifier, twoPane: Boolean, onHide: (() -> U
                     Text(name, Modifier.padding(4.dp, 18.dp, 4.dp, 6.dp).semantics { heading() }, color = palette.soft, style = MaterialTheme.typography.titleSmall)
                 }
                 itemsIndexed(rows, { _, s -> s.id }, { _, _ -> "session" }) { index, session ->
-                    SessionRow(session, index == 0, index == rows.lastIndex, twoPane && model.openId == session.id, Modifier.animateItem()) { model.open(session.id) }
+                    SessionRow(session, session.id in model.unread, index == 0, index == rows.lastIndex, twoPane && model.openId == session.id, Modifier.animateItem()) { model.open(session.id) }
                 }
             }
             if (mac != null && mac.sessions.isEmpty()) item("none") {
@@ -152,6 +152,13 @@ private fun Header(model: AppModel, onHide: (() -> Unit)?) {
                     // Android shows its own question only once or twice. After that, only its settings can change it.
                     context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
                 })
+                if (Watch.allowed(context) && !Watch.canShowLive(context)) DropdownMenuItem({ Text("Show agents in the status bar") }, {
+                    menu = false
+                    val app = Intent().putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                    // Not every phone has the page for Live Updates alone.
+                    try { context.startActivity(app.setAction(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS)) }
+                    catch (_: ActivityNotFoundException) { context.startActivity(app.setAction(Settings.ACTION_APP_NOTIFICATION_SETTINGS)) }
+                })
                 DropdownMenuItem({ Text("Show Mac screen") }, { menu = false; model.screenOpen = true })
                 if (model.passwordSaved) DropdownMenuItem({ Text("Forget your Mac’s password") }, { menu = false; model.forgetPassword() })
                 DropdownMenuItem({ Text("Unpair this phone") }, { menu = false; leaving = true })
@@ -164,7 +171,7 @@ private fun Header(model: AppModel, onHide: (() -> Unit)?) {
 }
 
 @Composable
-private fun SessionRow(session: Session, first: Boolean, last: Boolean, chosen: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun SessionRow(session: Session, unread: Boolean, first: Boolean, last: Boolean, chosen: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val p = palette
     val needs = session.status == Status.NeedsYou || session.status == Status.WaitingAtMac
     val back by animateColorAsState(if (chosen) p.duskTint else if (needs) p.lampTint else p.low, label = "row")
@@ -181,6 +188,7 @@ private fun SessionRow(session: Session, first: Boolean, last: Boolean, chosen: 
                     session.status == Status.NeedsYou -> ", waiting for your answer"
                     session.agents == 1 -> ", 1 agent working"
                     session.agents > 1 -> ", ${session.agents} agents working"
+                    unread -> if (session.outcome == "failed") ", stopped with an error" else ", done"
                     session.fromPhone -> ", started from your phone"
                     else -> ""
                 }, color = quiet, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)

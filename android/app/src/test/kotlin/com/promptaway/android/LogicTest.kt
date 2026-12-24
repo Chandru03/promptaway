@@ -140,6 +140,80 @@ class LogicTest {
         assertEquals(false, mixed.toString().contains("secret"))
     }
 
+    private fun runs(id: String, status: String, more: String = "") = """{"id":"$id","title":"Title of $id","status":"$status","promptMode":"direct"$more}"""
+    private fun live(vararg sessions: String) = Live.of(Wire.state(JSONObject("""{"sessions":[${sessions.joinToString()}]}""")).sessions)
+
+    @Test fun oneAgentAtAGlance() {
+        assertNull(live())
+        val one = live(runs("a", "working", ""","workingSince":100.5,"agents":2"""))!!
+        assertEquals("Title of a", one.title); assertEquals("Working with 2 agents", one.text)
+        assertEquals("the status bar shows the time instead", null, one.chip); assertEquals(100.5, one.since!!, 0.0)
+        assertEquals("An agent is working", one.hidden); assertEquals("a", one.session)
+        val asking = live(runs("a", "needsYou", ""","workingSince":100"""))!!
+        assertEquals("Needs you", asking.chip); assertEquals("Needs you", asking.text)
+        assertEquals("a pause between two prompts isn't the end", "Working", live(runs("a", "idle", ""","workingSince":100"""))!!.text)
+        val done = live(runs("a", "idle", ""","finishedAt":130,"outcome":"done""""))!!
+        assertEquals("Done", done.chip); assertNull(done.since)
+        assertEquals("Error", live(runs("a", "idle", ""","finishedAt":130,"outcome":"failed""""))!!.chip)
+    }
+
+    @Test fun severalAgentsAtAGlance() {
+        val all = live(runs("a", "idle", ""","finishedAt":9,"outcome":"done""""), runs("b", "working", ""","workingSince":50"""), runs("c", "needsYou", ""","workingSince":40"""), runs("d", "working", ""","workingSince":60"""))!!
+        assertEquals("1 needs you, 2 working", all.title)
+        assertEquals("Needs you: Title of c\nWorking: Title of b, Title of d", all.text)
+        assertEquals(listOf(Live.Part.NeedsYou, Live.Part.Working, Live.Part.Working, Live.Part.Done), all.parts)
+        assertEquals("tapping opens the one that waits", "c", all.session); assertEquals(40.0, all.since!!, 0.0)
+        assertFalse("the locked screen names no session", all.hidden.contains("Title"))
+        val busy = live(runs("a", "working"), runs("b", "idle"))!!
+        assertEquals("Working: Title of a\nFinished: Title of b", busy.text)
+        assertEquals("Title of a (error), Title of b", live(runs("b", "idle", ""","outcome":"done""""), runs("a", "idle", ""","outcome":"failed""""))!!.text)
+        assertEquals("1 working, 1 finished", busy.title); assertEquals("1 working", busy.chip); assertNull(busy.session)
+        assertEquals("Both agents have finished", live(runs("a", "idle"), runs("b", "idle"))!!.title)
+        assertEquals("the title already says they work", "Title of a, Title of b", live(runs("a", "working"), runs("b", "working"))!!.text)
+    }
+
+    @Test fun botsShowWhatTheAgentsDo() {
+        fun bots(vararg sessions: String) = live(*sessions)!!.let { Bots.of(it.parts, it.helpers) }
+        var next = 0
+        fun works() = runs("w${next++}", "working")
+        fun done() = runs("d${next++}", "idle", ""","outcome":"done"""")
+        val asks = runs("b", "needsYou"); val failed = runs("f", "idle", ""","outcome":"failed"""")
+        assertEquals(listOf(Bots.Typing), bots(works())); assertEquals(listOf(Bots.Two), bots(works(), works())); assertEquals(listOf(Bots.Three), bots(works(), works(), works()))
+        assertEquals(listOf(Bots.Four), bots(works(), works(), works(), works(), works()))
+        assertEquals("helpers play along", listOf(Bots.Three), bots(runs("a", "working", ""","agents":2""")))
+        assertEquals("but aren't mixed up with sessions", listOf(Bots.Two), bots(runs("a", "working", ""","agents":2"""), works()))
+        assertEquals(listOf(Bots.Waving, Bots.Two, Bots.Napping), bots(works(), asks, works(), done())); assertEquals(listOf(Bots.Cheering), bots(done(), done()))
+        assertEquals(listOf(Bots.Dizzy), bots(done(), failed))
+        assertEquals("1 needs you", live(works(), asks)!!.brief); assertEquals("Needs you", live(asks)!!.brief); assertEquals("2 working", live(works(), works())!!.brief)
+        assertEquals("Working", live(works())!!.brief); assertEquals("All done", live(done(), done())!!.brief); assertEquals("Done", live(done())!!.brief)
+    }
+
+    @Test fun botsFitSamsungsPill() {
+        assertEquals("one scene leaves room for the time", listOf(Bots.Four) to true, Bots.fits(listOf(Bots.Four)))
+        assertEquals("next to others, four become three", listOf(Bots.Waving, Bots.Three) to false, Bots.fits(listOf(Bots.Waving, Bots.Four)))
+        for (first in listOf(null, Bots.Waving)) for (second in listOf(null, Bots.Typing, Bots.Two, Bots.Three, Bots.Four)) for (third in listOf(null, Bots.Napping, Bots.Dizzy)) {
+            val all = listOfNotNull(first, second, third)
+            val (shown, clock) = Bots.fits(all)
+            assertTrue("$all", shown.sumOf { it.width + 8 } + (if (clock) 50 else 0) <= 179)
+            assertEquals("the most important one stays", all.firstOrNull().let { if (it == Bots.Four && all.size > 1) Bots.Three else it }, shown.firstOrNull())
+        }
+        assertEquals(3, Bots.fits(List(3) { Bots.Cheering }).first.size)
+    }
+
+    @Test fun recapsCountButNeverName() {
+        val recap = Wire.recap(JSONObject("""{"seconds":372,"outcome":"done","files":["src/secret.ts","b.ts"],"agents":1,"tests":{"command":"npm test","result":"passed","editsAfter":false},"question":"Push it?"}"""))
+        assertEquals("Done in 6 min. 2 files changed, tests passed, it has a question for you", recap.line)
+        assertEquals("Done in 6 min. 2 files changed, tests passed before its last edits, it has a question for you", recap.copy(tests = recap.tests!!.copy(editsAfter = true)).line)
+        assertEquals("Done in 45 s", Wire.recap(JSONObject("""{"seconds":45,"outcome":"done","files":[]}""")).line)
+        assertEquals("Stopped with an error after 1 h 5 min. Tests ran, result unclear", Recap(3900.0, "failed", tests = Recap.Tests("x", "unclear", false)).line)
+        assertEquals("1 min", Recap.duration(60.0)); assertEquals("2 h", Recap.duration(7200.0))
+    }
+
+    @Test fun olderMacAppsSayNothingAboutEndings() {
+        val session = Wire.state(JSONObject("""{"sessions":[${runs("a", "working")}]}""")).sessions.single()
+        assertTrue(session.isRunning && session.workingSince == null && session.finishedAt == null && session.outcome == null)
+    }
+
     @Test fun staysConnectedOnlyWhileAnAgentIsBusy() {
         fun busy(session: String) = Wire.state(JSONObject("""{"sessions":[$session]}""")).isBusy
         assertEquals(false, busy("""{"id":"a","status":"idle","promptMode":"direct"}"""))

@@ -53,6 +53,8 @@ final class API {
             screenStream(connection, width: Int(request.query["width"] ?? "") ?? 1600, acks: request.query["acks"] ?? "", audio: request.query["audio"] == "1")
         case ("GET", "sessions", 3) where parts[2] == "messages":
             hub.messages(parts[1]) { result in self.reply(connection, result.map { ["items": Hub.object($0)] }) }
+        case ("GET", "sessions", 3) where parts[2] == "recap":
+            hub.recap(parts[1]) { result in self.reply(connection, result.map { ["recap": Hub.object($0)] }) }
         case ("POST", "unlock", 1):
             unlock(request, connection)
         case ("POST", "sessions", 1):

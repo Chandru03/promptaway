@@ -1,6 +1,7 @@
 package com.promptaway.android
 
 import androidx.compose.runtime.Immutable
+import kotlin.math.roundToInt
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -24,7 +25,36 @@ enum class Move(val wire: String) { Ready("ready"), Busy("busy"), Pending("pendi
     val canBackground: Boolean = false,
     /** Agents working in it right now. */
     val agents: Int = 0,
-)
+    /** Set while anything is left to do, also between a turn and the next waiting prompt. */
+    val workingSince: Double? = null,
+    /** When all of that was over, and how: done, failed or stopped. */
+    val finishedAt: Double? = null,
+    val outcome: String? = null,
+) {
+    val isRunning get() = workingSince != null || status == Status.Working
+}
+
+/** What a finished run did. The Mac reads it from the conversation. */
+@Immutable data class Recap(
+    val seconds: Double, val outcome: String?, val files: List<String> = emptyList(), val agents: Int = 0,
+    val tests: Tests? = null, val question: String? = null,
+) {
+    @Immutable data class Tests(val command: String, val result: String, val editsAfter: Boolean)
+
+    val title get() = (if (outcome == "failed") "Stopped with an error after " else "Done in ") + duration(seconds)
+    val changed get() = when (files.size) { 0 -> null; 1 -> "1 file changed"; else -> "${files.size} files changed" }
+    val tested get() = when (tests?.result) { null -> null; "passed" -> "tests passed"; "failed" -> "tests failed"; else -> "tests ran, result unclear" }
+    /** Only counts, never names or commands, so it can be in a notification. */
+    val line get() = title + listOfNotNull(changed, tested?.plus(if (tests?.editsAfter == true) " before its last edits" else ""), "it has a question for you".takeIf { question != null })
+        .joinToString(", ").replaceFirstChar { it.uppercase() }.let { if (it.isEmpty()) "" else ". $it" }
+
+    companion object {
+        fun duration(seconds: Double): String {
+            val minutes = (seconds / 60).roundToInt()
+            return when { seconds < 60 -> "${seconds.roundToInt().coerceAtLeast(1)} s"; minutes < 60 -> "$minutes min"; minutes % 60 == 0 -> "${minutes / 60} h"; else -> "${minutes / 60} h ${minutes % 60} min" }
+        }
+    }
+}
 @Immutable data class Choice(val label: String, val description: String?)
 @Immutable data class Question(val text: String, val choices: List<Choice>, val many: Boolean)
 @Immutable data class Approval(
@@ -138,6 +168,7 @@ sealed interface Event {
 /** Reads the Mac's JSON. The format is described in docs/API.md. Ids are made unique, because a list with the same key twice closes the app. */
 object Wire {
     private fun JSONObject.text(key: String): String? = if (isNull(key)) null else optString(key)
+    private fun JSONObject.time(key: String): Double? = optDouble(key).takeIf { !it.isNaN() }
     private fun <T> JSONArray?.map(read: (JSONObject) -> T): List<T> =
         if (this == null) emptyList() else List(length()) { read(getJSONObject(it)) }
 
@@ -160,6 +191,7 @@ object Wire {
                     queue = s.optJSONArray("queue").map { Queued(it.getString("id"), it.optString("text"), it.text("held")) }.distinctBy { it.id },
                     canBackground = s.optBoolean("canBackground"),
                     agents = s.optInt("agents"),
+                    workingSince = s.time("workingSince"), finishedAt = s.time("finishedAt"), outcome = s.text("outcome").takeIf { s.has("outcome") },
                 )
             }.distinctBy { it.id },
             approvals = json.optJSONArray("approvals").map { a ->
@@ -197,6 +229,13 @@ object Wire {
             }.distinctBy { it.name },
         )
     }
+
+    fun recap(json: JSONObject) = Recap(
+        seconds = json.optDouble("seconds", 0.0), outcome = json.text("outcome").takeIf { json.has("outcome") },
+        files = json.optJSONArray("files").strings(), agents = json.optInt("agents"),
+        tests = json.optJSONObject("tests")?.let { Recap.Tests(it.optString("command"), it.optString("result"), it.optBoolean("editsAfter")) },
+        question = json.text("question").takeIf { json.has("question") },
+    )
 
     fun usage(json: JSONObject): Usage {
         fun shares(array: JSONArray?) = array.map { Usage.Share(it.optString("name"), it.optString("detail"), it.optDouble("percent", 0.0)) }

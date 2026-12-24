@@ -22,6 +22,7 @@ The Mac's QR code holds `http://<address>:4587/pair#pair=<code>`. A code works o
 | `GET /api/screen?width=<px>&acks=1` | | The Mac's screen as H.264, with taps and keys sent back on the same connection. See below. |
 | `POST /api/unlock` | `{"password"}` | `{"ok": true}`. Types the password at the Mac's lock screen and presses Return. Only through Tailscale or from the Mac itself, only while the screen is locked (`409` otherwise), at most 5 times a minute. Never stored. |
 | `GET /api/sessions/<id>/messages` | | `{"items": [...]}`, the most recent 80 |
+| `GET /api/sessions/<id>/recap` | | `{"recap"}`: what the last finished run did. `409` while it works, or if the Mac app didn't see it finish. See Recap. |
 | `POST /api/sessions` | `{"id", "folder", "text", "model"?, "effort"?, "mode"?}` | `{"session"}`. `folder` must be a `path` from the state. |
 | `GET /api/setup?folder=<path>` | | `{"setup"}`: what a new session there would start with |
 | `GET /api/usage?session=<id>&details=1` | | `{"usage"}`: how much of the plan is used. Both parts are optional. Without `session` it's for the Mac's own login. Ask without `details` first: that takes under a second, and with it several. |
@@ -41,7 +42,10 @@ The Mac's QR code holds `http://<address>:4587/pair#pair=<code>`. A code works o
 - `editorConnected`: VS Code shares the sessions it starts
 - `locked`: the Mac's screen is locked
 - `readiness`: `awake`, `power`, `restart`, `reachable`
-- `sessions[]`: `id`, `title`, `project`, `path`, `status`, `promptMode`, `startedFromPhone`, `updatedAt`, `error`, `closed`, `note`, `needsReload`, `agents`, `move`, `queue[]`, `canBackground`
+- `sessions[]`: `id`, `title`, `project`, `path`, `status`, `promptMode`, `startedFromPhone`, `updatedAt`, `error`, `closed`, `note`, `needsReload`, `agents`, `move`, `queue[]`, `canBackground`, `workingSince`, `finishedAt`, `outcome`
+  - `workingSince`: only while something is left to do: a turn, an agent, or a prompt that will be sent by itself. It stays set between a turn and the next waiting prompt, so use it rather than `status` to tell whether a session is done.
+  - `finishedAt`: when all of that was over. Only one of the two is present. Remember the last value you told the person about, and a larger one is news, also after a lost connection.
+  - `outcome`: `done`, `failed` or `stopped`. Missing if the Mac can't tell.
   - `agents`: how many agents are working in it right now
   - `closed`: not running on the Mac. A prompt opens the same conversation again, with the same id.
   - `note`: why this session can't be prompted, written for the person. Show it as it is when `promptMode` is `copy` or `blocked`, and don't guess a reason.
@@ -94,6 +98,16 @@ Open a window with this when the person chooses or sends `/usage`, `/cost` or `/
 
 ## Agents
 `id`, `name`, `task`, `doing` (its latest step), `steps`, `state` (`working`, `done`, `failed`, `stopped`), `startedAt`. The last six finished ones stay in the list.
+
+## Recap
+From the person's prompt to the end of the run, read from the conversation when asked.
+- `seconds`, `outcome`
+- `files[]`: changed with Claude's own editing tools. Changes made by commands aren't in it.
+- `agents`: how many agents it used. What they changed isn't known, so say so.
+- `tests`: the last test run, with `command`, `result` (`passed`, `failed`, or `unclear` when the command hides how it ended, as `| tail` does) and `editsAfter` (files changed after it). Never show `unclear` as passed.
+- `question`: the last sentence of Claude's last message, if it's a question
+
+A notification may use the counts and results, but not the file names, command or question.
 
 ## Messages
 `id`, `kind` (`user`, `assistant`, `tool`, `result`, `note`), `text`, `tool`, `toolId`, `failed`, `time`. A `result` belongs to the `tool` with the same `toolId`.

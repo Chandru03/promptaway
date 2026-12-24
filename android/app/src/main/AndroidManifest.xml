@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- For being told when Claude needs an answer. The service runs only while an agent works or waits. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Shows working agents in the status bar and Now Bar, as a Live Update. -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <!-- Android requires this one for a service that stays connected to another device over the network. -->
@@ -47,6 +49,8 @@
                 <data android:host="pair" android:scheme="promptaway" />
             </intent-filter>
         </activity>
+        <!-- Tells One UI that this app has a live notification of its own for the status bar and the Now Bar. -->
+        <meta-data android:name="com.samsung.android.support.ongoing_activity" android:value="true" />
         <service android:name=".Watch" android:exported="false" android:foregroundServiceType="connectedDevice" />
     </application>
 </manifest>

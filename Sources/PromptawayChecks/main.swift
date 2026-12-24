@@ -54,7 +54,65 @@ do {
     b.sessions = [info(.idle, at: 1)]
     check("an agent finishing does", a.quiet != b.quiet)
     a.approvals = [Approval(id: "x", sessionId: "s", sessionTitle: "T", project: "p", tool: "Bash", summary: "rm", detail: "rm secret", questions: nil, createdAt: 0)]
+    b.sessions = [info(.working, at: 1)]; b.sessions[0].agents = 2
+    check("so does an agent it starts", a.quiet != b.quiet)
     check("the request's text stays on the Mac", a.quiet.approvals.count == 1 && a.quiet.approvals[0].detail.isEmpty && a.quiet.approvals[0].summary.isEmpty)
+}
+
+// When a run of work is over
+do {
+    var run = Run.follow(nil, busy: false, now: 1, outcome: nil)
+    check("an idle session has no run", run == nil)
+    run = Run.follow(run, busy: true, now: 10, outcome: nil)
+    run = Run.follow(run, busy: false, now: 20, outcome: "done")
+    check("a pause isn't the end", run?.finishedAt == nil && run?.startedAt == 10)
+    run = Run.follow(run, busy: true, now: 21, outcome: nil)
+    run = Run.follow(run, busy: false, now: 30, outcome: "done")
+    run = Run.follow(run, busy: false, now: 32.5, outcome: "done")
+    check("staying quiet is, from when it went quiet", run == Run(startedAt: 10, quietSince: 30, finishedAt: 30, outcome: "done"))
+    check("it ends only once", Run.follow(run, busy: false, now: 90, outcome: "failed") == run)
+    check("the next prompt starts a new one", Run.follow(run, busy: true, now: 99, outcome: nil) == Run(startedAt: 99))
+    var session = SessionInfo(id: "s", title: "T", project: "p", path: "/p", status: .idle, promptMode: .direct, startedFromPhone: false, updatedAt: 0)
+    check("idle is over", !session.isBusy)
+    session.agents = 1; check("an agent still working isn't", session.isBusy); session.agents = 0
+    session.queue = [QueuedPrompt(id: "q", text: "x")]; check("nor a prompt about to go", session.isBusy)
+    session.queue[0].held = "Stopped"; check("a held one waits for the person", !session.isBusy)
+}
+
+// The recap says only what's certain
+do {
+    func call(_ id: String, _ name: String, _ input: [String: Any], _ result: String, failed: Bool = false) -> [TranscriptItem] {
+        Transcript.parse(line(["type": "assistant", "uuid": "c" + id, "message": ["content": [["type": "tool_use", "id": id, "name": name, "input": input]]]]))
+            + user([["type": "tool_result", "tool_use_id": id, "content": result, "is_error": failed]])
+    }
+    func says(_ text: String) -> [TranscriptItem] { Transcript.parse(line(["type": "assistant", "uuid": "z", "message": ["content": text]])) }
+    func recap(_ items: [TranscriptItem]) -> Recap { Recap(items, cwd: "/w/app", seconds: 60, outcome: "done") }
+    func tests(_ command: String, _ result: String = "ok", failed: Bool = false) -> String? { recap(call("1", "Bash", ["command": command], result, failed: failed)).tests?.result }
+
+    let all = recap(call("1", "Edit", ["file_path": "/w/app/src/a.ts"], "ok") + call("2", "Edit", ["file_path": "/w/app/src/a.ts"], "ok")
+        + call("3", "Write", ["file_path": "/w/app/no.ts"], "refused", failed: true) + call("4", "Write", ["file_path": "/other/b.ts"], "ok")
+        + call("5", "Bash", ["command": "npm test"], "ok") + call("6", "Agent", ["prompt": "look"], "ok") + says("All done.\n\n**Shall I open a pull request?**"))
+    check("changed files are listed once, refused ones never", all.files == ["src/a.ts", "/other/b.ts"])
+    check("its question is found", all.question == "Shall I open a pull request?")
+    check("agents are counted, tests recognised", all.agents == 1 && all.tests == .init(command: "npm test", result: "passed", editsAfter: false))
+    check("only the question itself", recap(says("Both are done, see v1.2. The tests passed. Shall I commit this?")).question == "Shall I commit this?")
+    check("no question when it only reports", recap(says("Why did it fail?\nThe date was wrong.")).question == nil)
+    check("edits after the tests are noticed", recap(call("1", "Bash", ["command": "pytest"], "ok") + call("2", "Edit", ["file_path": "/w/app/x"], "ok")).tests?.editsAfter == true)
+    check("tests that failed", tests("cd app && npm run test:unit 2>&1", "Exit code 1\nnope", failed: true) == "failed")
+    check("a pipe hides how tests ended", tests("npm test 2>&1 | tail -5") == "unclear" && tests("npm test || true") == "unclear" && tests("npm test; echo hi") == "unclear")
+    check("so does a line after them", tests("npm test\necho finished") == "unclear")
+    check("a refused or background run proves nothing", tests("npm test", "The user denied this", failed: true) == "unclear" && tests("npm test", "Command running in background with ID: b1") == "unclear")
+    check("a failed build isn't a failed test", tests("npm run build && npm test", "Exit code 2", failed: true) == "unclear" && tests("npm run build && npm test") == "passed")
+    check("tests are recognised", ["swift test", "CI=1 npx vitest run", "python3 -m pytest -q", "./gradlew :app:testDebugUnitTest", "bench --site a run-tests", "go test ./...", "vendor/bin/phpunit"].allSatisfy { tests($0) == "passed" })
+    check("things that only look like tests aren't", ["cat test.txt", "npm install jest", "grep -r pytest .", "git commit -m 'npm test'", "ls tests", "npm run build"].allSatisfy { tests($0) == nil })
+    func at(_ second: Int, _ kind: String, _ id: String) -> TranscriptItem { TranscriptItem(id: id, kind: kind, text: "", time: Recap.stamp(1_766_570_400 + Double(second))) }
+    let old = [at(0, "user", "old"), at(1, "tool", "t0"), at(18, "assistant", "a0")]
+    func from(_ items: [TranscriptItem]) -> [String] { Recap.since(Recap.stamp(1_766_570_417), old + items).map(\.id) }
+    check("a run starts at its prompt", from([at(23, "user", "new"), at(25, "tool", "t1")]) == ["new", "t1"])
+    let late = [at(0, "user", "old"), at(1, "tool", "t0"), at(10, "user", "new"), at(12, "tool", "t1"), at(30, "tool", "t2"), at(31, "user", "more"), at(33, "tool", "t3")]
+    check("also when we joined after it began", Recap.since(Recap.stamp(1_766_570_425), late).map(\.id) == ["new", "t1", "t2", "more", "t3"])
+    check("times are read back", Recap.time(Recap.stamp(1_766_570_400.5)) == 1_766_570_400.5)
+    check("times compare as text", Recap.stamp(1_766_570_400.5) == "2025-12-24T10:00:00.500Z")
 }
 
 // Unlocking: the password is typed with ordinary keys wherever the US layout has them

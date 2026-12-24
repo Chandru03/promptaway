@@ -41,6 +41,7 @@ public final class Hub: @unchecked Sendable {
     private var editor = EditorSetup.Status.notInstalled
     private var errors: [String: String] = [:]
     private var modified: [String: Double] = [:]
+    private var runs: [String: Run] = [:], endings: [String: String] = [:], settling = false
     private var saved: [Transcript.Saved] = [], lastScan = Date.distantPast, hasListed = false
     private var claudeFound = true, claudeOutdated = false, prepared = false
     private var serverError: String?
@@ -472,8 +473,29 @@ public final class Hub: @unchecked Sendable {
         result.readiness.power = Power.isPluggedIn
         result.readiness.restart = restartsAutomatically
         result.readiness.reachable = store.state.available && addresses.tailscale != nil && serverError == nil
-        result.sessions = sessions()
+        result.sessions = followRuns(sessions())
         result.approvals = approvals
+        return result
+    }
+
+    /// Adds since when each session works, or when it was done.
+    private func followRuns(_ sessions: [SessionInfo]) -> [SessionInfo] {
+        let now = Date().timeIntervalSince1970
+        if runs.count > 200 { let known = Set(sessions.map(\.id)); runs = runs.filter { known.contains($0.key) } }
+        let result = sessions.map { session in
+            var session = session
+            // While a connection is being repaired we don't know, so nothing starts or ends.
+            if !listed.contains(where: { $0.id == session.id && unreachable[$0.pid] != nil }) {
+                runs[session.id] = Run.follow(runs[session.id], busy: session.isBusy, now: now, outcome: endings[session.id])
+            }
+            guard let run = runs[session.id] else { return session }
+            if let end = run.finishedAt { session.finishedAt = end; session.outcome = run.outcome } else { session.workingSince = run.startedAt }
+            return session
+        }
+        if !settling, runs.values.contains(where: { $0.quietSince != nil && $0.finishedAt == nil }) {
+            settling = true
+            queue.asyncAfter(deadline: .now() + Run.settle + 0.1) { self.settling = false; self.publish() }
+        }
         return result
     }
 
@@ -578,6 +600,19 @@ public final class Hub: @unchecked Sendable {
         DispatchQueue.global(qos: .userInitiated).async {
             let items = Transcript.locate(id: id, cwd: cwd).map { Transcript.tail($0) } ?? []
             self.queue.async { done(.success(items)) }
+        }
+    }
+
+    /// What the last finished run did, read from the conversation when someone asks.
+    func recap(_ id: String, done: @escaping (Result<Recap, HubError>) -> Void) {
+        guard let cwd = cwd(of: id) else { return done(.failure(HubError(404, "This session is no longer on your Mac."))) }
+        guard let run = runs[id], let end = run.finishedAt else { return done(.failure(HubError(409, "This session hasn't finished anything yet."))) }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let since = Recap.stamp(run.startedAt - 5)       // Claude's clock and ours note the same moment slightly apart
+            let items = Transcript.locate(id: id, cwd: cwd).map { Transcript.tail($0, limit: .max) { $0.kind == "user" && ($0.time ?? since) < since } } ?? []
+            let own = Recap.since(since, items), started = min(run.startedAt, own.first?.time.flatMap(Recap.time) ?? run.startedAt)
+            let recap = Recap(own, cwd: cwd, seconds: end - started, outcome: run.outcome)
+            self.queue.async { done(.success(recap)) }
         }
     }
 
@@ -971,8 +1006,8 @@ public final class Hub: @unchecked Sendable {
         case .working(let working):
             if !working { refreshList() }
             if !working { queue.async { self.drain(id) } }
-            if working { errors[id] = nil }
-            else { dropApprovals { $0.sessionId == id }; broadcast(["type": "draft", "session": id, "reset": true, "text": ""], session: id) }
+            if working { errors[id] = nil; endings[id] = nil }
+            else { endings[id] = errors[id] != nil ? "failed" : source.stream.ending; dropApprovals { $0.sessionId == id }; broadcast(["type": "draft", "session": id, "reset": true, "text": ""], session: id) }
         case .draft(let reset, let text):
             // Send streamed text at most ten times a second.
             var pending = drafts[id] ?? (false, "")

@@ -40,6 +40,11 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     var setup by mutableStateOf<Setup?>(null); private set
     var agents by mutableStateOf<List<Agent>>(emptyList()); private set
     var unsent by mutableStateOf(storage.unsent); private set
+    /** Sessions with their bell on, and those that finished without being looked at since. */
+    var bells by mutableStateOf(storage.tell.keys); private set
+    var unread by mutableStateOf(storage.unread); private set
+    /** What the open session did in the run that just ended. */
+    var recap by mutableStateOf<Recap?>(null)
     var link by mutableStateOf<PairLink?>(null)
     val messages = Channel<String>(Channel.CONFLATED)
     /** Half-written prompts, kept per session. */
@@ -116,6 +121,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         when (event) {
             is Event.State -> {
                 mac = event.state
+                notice(event.state)
                 if (!askedToNotify && !Watch.allowed(getApplication())) askToNotify = true
             }
             is Event.Items -> if (event.session == openId) update(event.session) { it.added(event.items) }
@@ -124,6 +130,41 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             is Event.Agents -> if (event.session == openId && event.agents != agents) agents = event.agents
             Event.Ping -> Unit
         }
+    }
+
+    /** Switches the bell of a session. Something it finished before doesn't count. */
+    fun ring(session: Session, on: Boolean) {
+        if (on) storage.tell(session.id, session.finishedAt ?: 0.0) else storage.dontTell(session.id)
+        bells = storage.tell.keys
+        if (on && !Watch.allowed(getApplication())) askToNotify = true
+        messages.trySend(if (on) "You’ll be told when this is done" else "You won’t be told when this is done")
+    }
+
+    /** Work that ended while the app is open, or while nothing was watching. */
+    private fun notice(mac: MacState) {
+        val wanted = storage.tell
+        for (session in mac.sessions) {
+            if (session.id == openId && session.isRunning) recap = null
+            val end = session.finishedAt ?: continue
+            if (end <= (wanted[session.id] ?: continue)) continue
+            storage.tell(session.id, end)
+            if (session.outcome != "done" && session.outcome != "failed") continue
+            storage.unread += session.id
+            if (session.id == openId) viewModelScope.launch { recall(session.id) }
+            else messages.trySend("${session.title}: " + if (session.outcome == "failed") "stopped with an error" else "done")
+        }
+        unread = storage.unread
+    }
+
+    private suspend fun recall(id: String) {
+        if (id !in storage.unread) return
+        Watch.forget(getApplication(), id)
+        val reply = api?.recap(id)
+        if (id != openId || reply == null || reply == Reply.Offline) return
+        // Refused means the Mac restarted, or the session is working again. Either way there's nothing to show.
+        storage.unread -= id
+        unread = storage.unread
+        if (reply is Reply.Ok) recap = reply.json.optJSONObject("recap")?.let(Wire::recap)
     }
 
     private val updating = Mutex()
@@ -145,6 +186,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             Reply.Offline -> return
         }
         loading = false
+        recall(id)
     }
 
     // The Mac's screen
@@ -198,7 +240,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     fun open(id: String?) {
         if (id == openId) return
         talk = Conversation()
-        setup = null; agents = emptyList()
+        setup = null; agents = emptyList(); recap = null
         loading = id != null && id != NEW
         openId = id
     }
@@ -333,6 +375,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         api = null; mac = null; online = false; unsent = emptyList(); typed.clear()
         open(null)
         pairing = null
+        bells = emptySet(); unread = emptySet()
         askToNotify = false; askedToNotify = false
         message?.let { messages.trySend(it) }
     }
