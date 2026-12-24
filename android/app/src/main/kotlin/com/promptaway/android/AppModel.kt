@@ -192,6 +192,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     // The Mac's screen
 
     var screenOpen by mutableStateOf(false)
+    /** Which of the Mac's windows its screen shows. */
+    val windows = WindowPicker()
     /** Play the Mac's sound while its screen is open. Remembered. */
     var macSound: Boolean
         get() = storage.macSound
