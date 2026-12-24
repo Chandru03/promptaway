@@ -197,6 +197,9 @@ final class InputControl: @unchecked Sendable {
             }
             usleep(150_000)
             key(36, [])
+            DispatchQueue.global().asyncAfter(deadline: .now() + 3) {      // only whether it worked, for the log
+                LidKeeper.note("typed the password, the Mac is \(Hub.isScreenLocked() ? "still locked" : "unlocked"), displays asleep \(SpareDisplay.isAsleep)")
+            }
         }
         return true
     }

@@ -219,6 +219,7 @@ final class AwayMode {
         setLidStep()
         set("power", .doing, "Low Power Mode", "Switching it on")
         if joinsHotspot { set("hotspot", .doing, "Your iPhone’s hotspot", "Looking for your iPhone") }
+        if !lid.status.closed { SpareDisplay.wake() }       // started from the phone, the displays may be asleep, and later nobody can wake them
         lidChanged()
         look()
         slow.async { [self] in
@@ -312,10 +313,28 @@ final class AwayMode {
 
     var pretendLock: (() -> Void)?       // for checks, so they never lock the Mac
 
-    /// Staying awake also means staying unlocked, so turn the display off. macOS then locks as its settings say.
+    /// Staying awake also means staying unlocked, so lock it. The displays stay on where that's any use: with the lid closed, macOS lets nobody
+    /// but its own programs wake them, so once they're off, a phone gets no picture and can't unlock the Mac until someone opens the lid.
     func lock() {
         if let pretend = pretendLock { return pretend() }
         guard !Hub.isScreenLocked() else { return }
+        guard lid.status.sure, Self.lockNow() else { return lockByDisplay() }
+        queue.asyncAfter(deadline: .now() + 2) { [self] in
+            if Hub.isScreenLocked() { return note("locked with the displays on, asleep \(SpareDisplay.isAsleep)") }
+            note("macOS didn't lock at once")
+            lockByDisplay()              // a locked Mac matters more than a picture
+        }
+    }
+
+    /// What Lock Screen in the Apple menu does. It isn't documented, so it's looked up by name.
+    private static func lockNow() -> Bool {
+        guard let library = dlopen("/System/Library/PrivateFrameworks/login.framework/login", RTLD_LAZY), let found = dlsym(library, "SACLockScreenImmediate") else { return false }
+        _ = unsafeBitCast(found, to: (@convention(c) () -> Int32).self)()
+        return true
+    }
+
+    /// Turns the display off. macOS then locks as its settings say.
+    private func lockByDisplay() {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
         process.arguments = ["displaysleepnow"]
@@ -323,7 +342,7 @@ final class AwayMode {
         let mine = trip
         queue.asyncAfter(deadline: .now() + 8) { [self] in
             let locked = Hub.isScreenLocked()
-            note("lid closed, screen \(locked ? "locked" : "not locked")")
+            note("displays turned off, screen \(locked ? "locked" : "not locked")")
             guard mine == trip, lid.status.closed, !locked else { return }
             tell("lock", "Your Mac isn’t locked", "Anyone who opens it can use it. In System Settings, Lock Screen, ask for the password as soon as the display is off.")
         }

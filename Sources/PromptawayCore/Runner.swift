@@ -6,11 +6,17 @@ protocol Conversation: AnyObject {
     /// Its settings and agents.
     var stream: ClaudeStream! { get }
     /// False when it certainly didn't arrive.
-    func send(prompt: String) -> Bool
+    func send(_ content: Content) -> Bool
     func answer(_ requestId: String, _ response: [String: Any])
     func interrupt()
     /// Moves running commands to the background, so the turn can go on.
     func background()
+}
+
+/// What a prompt holds. Text alone stays plain, so commands such as `/name` work as they always did.
+enum Content {
+    case text(String), parts([[String: Any]])
+    var parts: [[String: Any]] { switch self { case .text(let text): [["type": "text", "text": text]]; case .parts(let parts): parts } }
 }
 
 /// Turns Claude's output into events. The hub's queue only.
@@ -239,6 +245,8 @@ final class Runner: Conversation {
 
     private let queue: DispatchQueue
     private let process: Process
+    private let writer = DispatchQueue(label: "promptaway.runner.write", qos: .userInitiated)
+    private var writing = 0
     private let input = Pipe(), output = Pipe(), errors = Pipe()
     private let onEvent: (Event) -> Void
     private(set) var stream: ClaudeStream!
@@ -284,8 +292,10 @@ final class Runner: Conversation {
         stream.begin()
     }
 
-    func send(prompt: String) -> Bool {
-        guard write(["type": "user", "message": ["role": "user", "content": prompt]]) else { return false }
+    func send(_ content: Content) -> Bool {
+        let body: Any
+        switch content { case .text(let text): body = text; case .parts(let parts): body = parts }
+        guard write(["type": "user", "message": ["role": "user", "content": body]]) else { return false }
         stream.setWorking(true)
         return true
     }
@@ -305,7 +315,8 @@ final class Runner: Conversation {
     func finish() {
         guard !closed else { return }
         closed = true
-        try? input.fileHandleForWriting.close()
+        let end = input.fileHandleForWriting
+        writer.async { try? end.close() }           // after anything still on its way
         let process = process
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5) { if process.isRunning { process.terminate() } }
     }
@@ -315,7 +326,17 @@ final class Runner: Conversation {
         guard !closed, var data = try? JSONSerialization.data(withJSONObject: object) else { return false }
         data.append(10)
         stream.touch()
-        do { try input.fileHandleForWriting.write(contentsOf: data); return true } catch { log("write to claude failed"); return false }
+        let end = input.fileHandleForWriting
+        // A Claude that's just starting doesn't read yet, and a photo doesn't fit in the pipe. The whole app must not wait for that.
+        guard data.count > 60_000 || writing > 0 else {
+            do { try end.write(contentsOf: data); return true } catch { log("write to claude failed"); return false }
+        }
+        writing += 1
+        writer.async { [weak self, queue] in
+            do { try end.write(contentsOf: data) } catch { log("write to claude failed") }       // Claude ended, which is reported by itself
+            queue.async { self?.writing -= 1 }
+        }
+        return true
     }
 
     private func ended(_ status: Int32) {

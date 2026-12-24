@@ -34,9 +34,11 @@ final class API {
         guard AccessPolicy.allows(host: request.headers["host"] ?? "") else { return connection.respond(403, json: ["error": "Unknown host"], keepAlive: false) }
         guard request.path.hasPrefix("/api/") else { return file(request, connection) }
 
+        // Files come as they are, one at a time. Browsers ask before sending this type across sites too.
+        let isFile = request.method == "POST" && request.path.hasPrefix("/api/files/")
         if request.method == "POST" {
             // Browsers can't send JSON across sites without asking first, and we never agree.
-            guard request.headers["content-type"]?.hasPrefix("application/json") == true, sameOrigin(request) else {
+            guard request.headers["content-type"]?.hasPrefix(isFile ? "application/octet-stream" : "application/json") == true, sameOrigin(request) else {
                 return connection.respond(403, json: ["error": "Request refused"])
             }
         }
@@ -49,12 +51,10 @@ final class API {
             }
         }
 
-        // Browsers use the cookie. Native apps send a bearer token.
-        let bearer = request.headers["authorization"].flatMap { $0.hasPrefix("Bearer ") ? String($0.dropFirst(7)) : nil }
-        guard let token = bearer ?? request.cookies["promptaway"], let device = hub.device(token: token) else {
+        guard let device = device(request) else {
             return connection.respond(401, json: ["error": "This phone isn't paired. Show a pairing code on your Mac."])
         }
-        let parts = request.path.split(separator: "/").dropFirst().map(String.init), body = request.json
+        let parts = request.path.split(separator: "/").dropFirst().map(String.init), body = isFile ? [:] : request.json
 
         switch (request.method, parts.first, parts.count) {
         case ("GET", "state", 1):
@@ -86,11 +86,18 @@ final class API {
             // Answer first: joining the hotspot, or falling asleep, cuts this connection.
             connection.respond(200, json: ["ok": true])
             hub.setAway(on)
+        case ("POST", "files", 2):
+            guard hub.isEncrypted(local: connection.local, remote: connection.remote) else {
+                return connection.respond(403, json: ["error": "Files are only sent through Tailscale, and this phone is connected another way."])
+            }
+            reply(connection, hub.keepFile(id: parts[1], name: request.query["name"] ?? "", request.body).map { ["file": Hub.object($0)] })
         case ("POST", "unlock", 1):
             unlock(request, connection)
         case ("POST", "sessions", 1):
             guard let (text, receipt) = prompt(body) else { return bad(connection) }
-            hub.newSession(folder: body["folder"] as? String ?? "", text: text, picks: picks(body), receipt: receipt) { result in self.reply(connection, result.map { ["session": $0] }) }
+            if let earlier = hub.store.state.receipts[receipt] { return connection.respond(200, json: ["session": earlier]) }      // its files are gone by now
+            guard let text = attach(text, body, connection) else { return }
+            hub.newSession(folder: body["folder"] as? String ?? "", text, picks: picks(body), receipt: receipt) { result in self.reply(connection, result.map { ["session": $0] }) }
         case ("GET", "usage", 1):
             hub.usage(request.query["session"], details: request.query["details"] == "1") { result in self.reply(connection, result) }
         case ("GET", "setup", 1):
@@ -101,7 +108,9 @@ final class API {
             hub.change(parts[1], picks) { result in self.reply(connection, result) }
         case ("POST", "sessions", 3) where parts[2] == "prompt":
             guard let (text, receipt) = prompt(body) else { return bad(connection) }
-            hub.prompt(parts[1], text: text, receipt: receipt, copy: body["copy"] as? Bool == true) { result in self.reply(connection, result.map { ["session": $0] }) }
+            if let earlier = hub.store.state.receipts[receipt] { return connection.respond(200, json: ["session": earlier]) }
+            guard let text = attach(text, body, connection) else { return }
+            hub.prompt(parts[1], text, receipt: receipt, copy: body["copy"] as? Bool == true) { result in self.reply(connection, result.map { ["session": $0] }) }
         case ("POST", "sessions", 3) where parts[2] == "move":
             hub.move(parts[1], now: body["now"] as? Bool == true) { result in self.reply(connection, result.map { ["ok": true] }) }
         case ("POST", "sessions", 3) where parts[2] == "background":
@@ -220,6 +229,8 @@ final class API {
         guard unlocks.count < 5 else { return connection.respond(429, json: ["error": "Too many tries. Wait a minute, then try again."]) }
         unlocks.append(Date())
         guard hub.isLocked else { return connection.respond(409, json: ["error": "Your Mac isn’t locked, so nothing was typed."]) }
+        // Typing into a Mac whose screen is off reaches nothing, and the phone would say it worked.
+        guard InputControl.testing || !hub.lid.status.closed || !SpareDisplay.isAsleep else { return connection.respond(409, json: ["error": Hub.asleep]) }
         guard input.unlock(password) else {
             return connection.respond(403, json: ["error": "To unlock your Mac from here, allow Promptaway on the Mac: System Settings, then Privacy & Security, then Accessibility."])
         }
@@ -231,8 +242,27 @@ final class API {
         Setup.Picks(model: body["model"] as? String, effort: body["effort"] as? String, mode: body["mode"] as? String)
     }
 
+    /// Browsers use the cookie. Native apps send a bearer token.
+    private func device(_ request: Request) -> Device? {
+        let bearer = request.headers["authorization"].flatMap { $0.hasPrefix("Bearer ") ? String($0.dropFirst(7)) : nil }
+        return (bearer ?? request.cookies["promptaway"]).flatMap { hub.device(token: $0) }
+    }
+
+    /// How much a request may carry: a little, except for files from a paired phone.
+    func limit(_ request: Request) -> Int { request.path.hasPrefix("/api/files/") && device(request) != nil ? Files.mostBytes : 1 << 20 }
+
+    /// The files were sent before the prompt, which only names them.
+    private func attach(_ text: String, _ body: [String: Any], _ connection: HTTPConnection) -> Hub.Prompt? {
+        let ids = body["files"] as? [String] ?? []
+        guard !ids.isEmpty else { return Hub.Prompt(text: text) }
+        guard ids.count <= Files.most else { connection.respond(400, json: ["error": "A prompt can have up to \(Files.most) files."]); return nil }
+        guard let files = hub.attached(ids) else { connection.respond(410, json: ["error": "A file is no longer on your Mac. Try again to send it once more."]); return nil }
+        guard files.reduce(0, { $0 + $1.size }) <= Files.mostBytes else { connection.respond(413, json: ["error": "The files are too large together. A prompt can have up to 20 MB."]); return nil }
+        return Hub.Prompt(text: text, files: files)
+    }
+
     private func prompt(_ body: [String: Any]) -> (String, String)? {
-        guard let text = (body["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty, text.count <= 100_000,
+        guard let text = (body["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty || (body["files"] as? [String])?.isEmpty == false, text.count <= 100_000,
               let receipt = body["id"] as? String, (8...64).contains(receipt.count) else { return nil }
         return (text, receipt)
     }

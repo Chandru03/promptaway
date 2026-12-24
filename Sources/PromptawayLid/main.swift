@@ -4,9 +4,13 @@ import IOKit.pwr_mgt
 
 // Started by Promptaway while it keeps the Mac awake with its lid closed. It only waits.
 // If Promptaway quits or crashes and no other copy takes over, it lets the lid put the Mac to sleep again.
+// It also keeps the displays on, because in a closed Mac only macOS itself can wake them. Being here, that survives a restart of Promptaway.
 
 guard CommandLine.arguments.count > 1 else { exit(64) }
 signal(SIGPIPE, SIG_IGN); signal(SIGHUP, SIG_IGN); signal(SIGINT, SIG_IGN); signal(SIGTERM, SIG_IGN)
+var lit: IOPMAssertionID = 0
+func text(_ value: String) -> CFString { CFStringCreateWithCString(nil, value, CFStringBuiltInEncodings.UTF8.rawValue) }      // without Foundation, to stay tiny
+IOPMAssertionCreateWithName(text("PreventUserIdleDisplaySleep"), IOPMAssertionLevel(kIOPMAssertionLevelOn), text("Promptaway keeps a closed Mac usable"), &lit)
 var byte: UInt8 = 0
 while true {                               // returns only when Promptaway's end of the pipe is gone
     let count = read(0, &byte, 1)

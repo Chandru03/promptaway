@@ -518,6 +518,45 @@ hub.queue.sync {
     if case .failure(let e) = hub.pair(code: "guess", name: "x") { check("guessing is slowed", e.status == 429) }
 }
 try? FileManager.default.removeItem(at: folder)
+
+// Files from a phone
+do {
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent("promptaway-files-\(getpid())"), files = Files(home)
+    defer { try? FileManager.default.removeItem(at: home) }
+    func kind(_ name: String, _ data: Data) -> Attached? { if case .success(let one) = Files.look(id: "x", name: name, data) { one } else { nil } }
+    func why(_ name: String, _ data: Data) -> String { if case .failure(let error) = Files.look(id: "x", name: name, data) { error.message } else { "" } }
+    let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")!, csv = Data("item,price\ncafé,3".utf8)
+    check("a photo is known by what's inside", kind("x.txt", png)?.kind == .photo && kind("x.txt", png)?.media == "image/png")
+    check("a CSV is text, also in Excel's older encoding", kind("a.csv", csv)?.kind == .text && Files.text(Data([0x63, 0x61, 0x66, 0xe9])) == "café" && Files.text(Data([0xff, 0xfe, 0x61, 0])) == "a")
+    check("Excel, broken and empty files are refused with a reason", why("a.xlsx", Data([0x50, 0x4b, 3, 4, 0, 0])).contains("CSV or PDF") && why("a.png", png.prefix(20)).contains("can’t be read") && why("a.pdf", Data("%PDF-1.4 junk".utf8)).contains("can’t be read") && why("a", Data()).contains("empty"))
+    check("a big table isn't put in the conversation", kind("a.csv", Data(repeating: 65, count: 100_001))?.large == true && kind("a.csv", csv)?.large == false)
+    check("names can't leave the folder or the tag", Files.clean("../../a\"b>.csv") == "_.._.._a_b_.csv" || !Files.clean("../../a\"b>.csv").contains("/"))
+    check("long names keep their ending", Files.clean(String(repeating: "ą", count: 200) + ".csv").hasSuffix(".csv") && Files.clean(String(repeating: "ą", count: 200) + ".csv").utf8.count <= 120)
+    let id = UUID().uuidString, big = UUID().uuidString
+    _ = files.add(id: id, name: "a.csv", csv); _ = files.add(id: id, name: "other.csv", Data("other".utf8)); _ = files.add(id: big, name: "big.csv", Data(repeating: 65, count: 200_000))
+    let kept = files.find(id), large = files.find(big)
+    check("a repeated upload changes nothing", kept?.name == "a.csv" && kept?.size == csv.count)
+    check("only this user can read them", ((try? FileManager.default.attributesOfItem(atPath: home.path))?[.posixPermissions] as? Int) == 0o700)
+    check("no path can stand in for an id", files.find("../state") == nil)
+    if let kept, let large, let parts = files.content("Add it up", [kept, large]) {
+        check("Claude gets them as VS Code sends them, then the text", parts.map { $0["type"] as? String } == ["document", "text", "text"] && parts[0]["title"] as? String == "a.csv" && (parts[0]["source"] as? [String: String])?["data"] == "item,price\ncafé,3" && parts[2]["text"] as? String == "Add it up")
+        let row = try! JSONSerialization.data(withJSONObject: ["type": "user", "uuid": "u", "message": ["role": "user", "content": parts]])
+        check("the chat names them", Transcript.parse(row).map(\.text) == ["a.csv attached", "big.csv attached", "Add it up"])
+        // A photo makes one line of many megabytes.
+        let url = home.appendingPathComponent("talk.jsonl")
+        let short = Data(#"{"type":"user","uuid":"s","message":{"role":"user","content":"first"}}"#.utf8) + [10], last = Data(#"{"type":"user","uuid":"l","message":{"role":"user","content":"last"}}"#.utf8) + [10]
+        let photo = try! JSONSerialization.data(withJSONObject: ["type": "user", "uuid": "p", "message": ["role": "user", "content": [["type": "image", "source": ["data": String(repeating: "A", count: 27_000_000)]]]]]) + [10]
+        try! (short + photo + last).write(to: url)
+        let start = Date(), items = Transcript.tail(url)
+        check("a huge photo doesn't hide earlier messages", items.map(\.text) == ["first", "Image attached", "last"])
+        print("        read in \(Int(-start.timeIntervalSinceNow * 1000)) ms")
+    } else { check("files are kept", false) }
+    files.remove(id); check("and gone once sent", files.find(id) == nil && files.content("", [kept!]) == nil)
+    func ask(_ path: String, _ size: Int) -> Data { Data("POST \(path) HTTP/1.1\r\nContent-Length: \(size)\r\n\r\n".utf8) }
+    let limit: (Request) -> Int = { $0.path.hasPrefix("/api/files/") ? Files.mostBytes : 1 << 20 }
+    func fits(_ data: Data) -> Bool { if case .incomplete = Request.parse(data, limit: limit) { true } else { false } }
+    check("only files may be large", fits(ask("/api/files/x", 5 << 20)) && !fits(ask("/api/files/x", 21 << 20)) && !fits(ask("/api/pair", 5 << 20)))
+}
 func picture(_ paint: (Int, Int) -> UInt8) -> CVPixelBuffer {
     var made: CVPixelBuffer?
     CVPixelBufferCreate(nil, 1972, 1282, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, nil, &made)

@@ -72,6 +72,7 @@ public final class Hub: @unchecked Sendable {
     private var watchers: [UUID: () -> Void] = [:], watchTurn = 0
     private var lidClosed: Bool?, lidMoved = Date.distantPast
     let spare = SpareDisplay()
+    private let files: Files
     var patience = 20.0
     private var someoneLooks: Bool { listeners.values.contains { !$0.quiet } }
 
@@ -82,6 +83,7 @@ public final class Hub: @unchecked Sendable {
         self.webFolder = webFolder
         self.store = store
         lid = LidKeeper(queue: queue, folder: store.folder)
+        files = Files(store.folder.appendingPathComponent("files"))
         away = AwayMode(queue: queue, lid: lid)
         port = ProcessInfo.processInfo.environment["PROMPTAWAY_PORT"].flatMap(UInt16.init) ?? 4587
     }
@@ -173,6 +175,7 @@ public final class Hub: @unchecked Sendable {
             guard let self else { return false }
             return AccessPolicy.allows(local: local, remote: remote, tailscale: self.addresses.tailscale, localNetwork: self.store.state.allowLocalNetwork)
         }, handler: { api.handle($0, $1) })
+        server.limit = { [weak api] in api?.limit($0) ?? 0 }
         server.onState = { [weak self] error in self?.serverError = error; self?.publish() }
         self.server = server
         server.start()
@@ -580,11 +583,13 @@ public final class Hub: @unchecked Sendable {
                     guard let self else { return }
                     if !self.lid.status.closed { self.spare.remove(); return done(nil) }      // opened meanwhile
                     if self.watchers.isEmpty { self.leaveSpare() }                            // in case the phone is gone already
-                    done(works ? nil : HubError(409, "Your Mac’s lid is closed, and macOS didn’t give it another screen. Your sessions still work."))
+                    done(works ? nil : HubError(409, SpareDisplay.isAsleep ? Self.asleep : "Your Mac’s lid is closed, and macOS didn’t give it another screen. Your sessions still work."))
                 }
             }
         }
     }
+
+    static let asleep = "Your Mac’s screen went to sleep with the lid closed, and macOS only wakes it when someone opens the lid. Your sessions still work."
 
     func watch(_ end: @escaping () -> Void) -> UUID { let id = UUID(); watchers[id] = end; watchTurn += 1; return id }
     func unwatch(_ id: UUID) { if watchers.removeValue(forKey: id) != nil, watchers.isEmpty { leaveSpare() } }
@@ -884,14 +889,14 @@ public final class Hub: @unchecked Sendable {
         setQueue(id, prompts)
     }
 
-    func prompt(_ id: String, text: String, receipt: String, copy: Bool, done: @escaping (Result<String, HubError>) -> Void) {
+    func prompt(_ id: String, _ prompt: Prompt, receipt: String, copy: Bool, done: @escaping (Result<String, HubError>) -> Void) {
         if let earlier = store.state.receipts[receipt] { return done(.success(earlier)) }
         guard !copy, conversation(id)?.isWorking == true || moving.contains(id) || !waiting(for: id).isEmpty else {
-            return open(id, text: text, receipt: receipt, copy: copy, done: done)
+            return open(id, prompt, receipt: receipt, copy: copy, done: done)
         }
         guard waiting(for: id).count < 20 else { return done(.failure(HubError(409, "20 prompts are already waiting. Remove one first."))) }
         store.remember(receipt: receipt, session: id)
-        setQueue(id, waiting(for: id) + [QueuedPrompt(id: receipt, text: text)])
+        setQueue(id, waiting(for: id) + [QueuedPrompt(id: receipt, text: prompt.text, files: prompt.files.isEmpty ? nil : prompt.files)])
         done(.success(id))
         drain(id)
     }
@@ -908,7 +913,7 @@ public final class Hub: @unchecked Sendable {
         // If the session has just closed, give an editor that's reloading time to open it again.
         queue.asyncAfter(deadline: .now() + (conversation(id) == nil ? patience : 0)) { [self] in
             guard waiting(for: id).first == next, conversation(id)?.isWorking != true else { draining.remove(id); return }
-            open(id, text: next.text, receipt: "queued-" + next.id, copy: false) { [self] result in
+            open(id, Prompt(text: next.text, files: next.files ?? []), receipt: "queued-" + next.id, copy: false) { [self] result in
                 draining.remove(id)
                 switch result {
                 case .success: setQueue(id, waiting(for: id).filter { $0.id != next.id })
@@ -934,6 +939,7 @@ public final class Hub: @unchecked Sendable {
     func unqueue(_ id: String, _ promptId: String) -> Result<Void, HubError> {
         guard waiting(for: id).contains(where: { $0.id == promptId }) else { return .failure(HubError(409, "This prompt was already sent.")) }
         let held = waiting(for: id).first?.held
+        waiting(for: id).first { $0.id == promptId }?.files?.forEach { files.remove($0.id) }
         setQueue(id, waiting(for: id).filter { $0.id != promptId })
         if let held { hold(id, held) }       // removing one prompt doesn't release the others
         drain(id)
@@ -1002,17 +1008,17 @@ public final class Hub: @unchecked Sendable {
     }
 
     /// Before opening a conversation that isn't running, asks Claude Code again whether something else has it open.
-    private func open(_ id: String, text: String, receipt: String, copy: Bool, until: Date = Date().addingTimeInterval(10), done: @escaping (Result<String, HubError>) -> Void) {
+    private func open(_ id: String, _ prompt: Prompt, receipt: String, copy: Bool, until: Date = Date().addingTimeInterval(10), done: @escaping (Result<String, HubError>) -> Void) {
         // A dropped connection or a process that's still closing is over in a moment, so wait for it.
         let joining = conversation(id) == nil && elsewhere.contains { $0.id == id && canJoin($0) }
         if store.state.receipts[receipt] == nil, joining || isClosing(id) {
             guard until > Date() else { return done(.failure(HubError(503, "This session is still busy on your Mac. Your prompt wasn't sent. Try again in a moment."))) }
             if joining { joinShared() }
-            queue.asyncAfter(deadline: .now() + 0.25) { self.open(id, text: text, receipt: receipt, copy: copy, until: until, done: done) }
+            queue.asyncAfter(deadline: .now() + 0.25) { self.open(id, prompt, receipt: receipt, copy: copy, until: until, done: done) }
             return
         }
         let isOpen = conversation(id) != nil || elsewhere.contains { $0.id == id }
-        guard !isOpen, store.state.receipts[receipt] == nil, claudeFound, cwd(of: id) != nil else { return done(prompt(id, text: text, receipt: receipt, copy: copy)) }
+        guard !isOpen, store.state.receipts[receipt] == nil, claudeFound, cwd(of: id) != nil else { return done(submit(id, prompt, receipt: receipt, copy: copy)) }
         cli.list { rows in
             self.queue.async { [self] in
                 guard let rows else { return done(.failure(HubError(503, "Your Mac couldn't check whether this session is open. Try again."))) }
@@ -1021,13 +1027,13 @@ public final class Hub: @unchecked Sendable {
                     addSession(id, cwd: old.cwd, title: old.title, reopened: true)
                 }
                 // What it's set to must be something this Claude offers. Known already if a phone has the session open.
-                guard conversation(id) == nil, store.state.picks?[id] != nil, let cwd = cwd(of: id) else { return done(prompt(id, text: text, receipt: receipt, copy: copy)) }
-                look(cwd) { _ in done(self.prompt(id, text: text, receipt: receipt, copy: copy)) }
+                guard conversation(id) == nil, store.state.picks?[id] != nil, let cwd = cwd(of: id) else { return done(submit(id, prompt, receipt: receipt, copy: copy)) }
+                look(cwd) { _ in done(self.submit(id, prompt, receipt: receipt, copy: copy)) }
             }
         }
     }
 
-    private func prompt(_ id: String, text: String, receipt: String, copy: Bool) -> Result<String, HubError> {
+    private func submit(_ id: String, _ prompt: Prompt, receipt: String, copy: Bool) -> Result<String, HubError> {
         if let earlier = store.state.receipts[receipt] { return .success(earlier) }
         guard claudeFound else { return .failure(HubError(503, "Claude Code wasn't found on this Mac.")) }
         let target: String, runner: Conversation
@@ -1044,7 +1050,7 @@ public final class Hub: @unchecked Sendable {
             target = UUID().uuidString.lowercased()
             guard let started = startRunner(target, cwd: outside.cwd, start: .copy(of: id)) else { return .failure(startError) }
             runner = started
-            addSession(target, cwd: outside.cwd, title: "Copy of \(outside.name ?? text)")
+            addSession(target, cwd: outside.cwd, title: "Copy of \(outside.name ?? prompt.title)")
         } else if let known = store.state.sessions.first(where: { $0.id == id }) {
             guard !isClosing(id) else { return .failure(HubError(503, "This session is still busy on your Mac. Your prompt wasn't sent. Try again in a moment.")) }
             target = id
@@ -1056,31 +1062,53 @@ public final class Hub: @unchecked Sendable {
                 runner = started
             }
         } else { return .failure(HubError(404, "This session is no longer on your Mac.")) }
-        return deliver(text, to: runner, session: target, receipt: receipt)
+        return deliver(prompt, to: runner, session: target, receipt: receipt)
     }
 
-    func newSession(folder path: String, text: String, picks: Setup.Picks, receipt: String, done: @escaping (Result<String, HubError>) -> Void) {
-        guard !picks.isEmpty, store.state.receipts[receipt] == nil, let cwd = folder(for: path) else { return done(newSession(folder: path, text: text, picks: nil, receipt: receipt)) }
+    func newSession(folder path: String, _ prompt: Prompt, picks: Setup.Picks, receipt: String, done: @escaping (Result<String, HubError>) -> Void) {
+        guard !picks.isEmpty, store.state.receipts[receipt] == nil, let cwd = folder(for: path) else { return done(newSession(folder: path, prompt, picks: nil, receipt: receipt)) }
         look(cwd) { [self] setup in
             if let problem = setup?.problem(with: picks) { return done(.failure(HubError(400, problem))) }
-            done(newSession(folder: path, text: text, picks: picks, receipt: receipt))
+            done(newSession(folder: path, prompt, picks: picks, receipt: receipt))
         }
     }
 
-    private func newSession(folder path: String, text: String, picks: Setup.Picks?, receipt: String) -> Result<String, HubError> {
+    private func newSession(folder path: String, _ prompt: Prompt, picks: Setup.Picks?, receipt: String) -> Result<String, HubError> {
         if let earlier = store.state.receipts[receipt] { return .success(earlier) }
         guard let cwd = folder(for: path) else { return .failure(HubError(403, "Choose a project that's already open on your Mac.")) }
         let id = UUID().uuidString.lowercased()
         if let picks { remember(picks, for: id) }
         guard let runner = startRunner(id, cwd: cwd, start: .new) else { return .failure(startError) }
-        addSession(id, cwd: cwd, title: text)
-        return deliver(text, to: runner, session: id, receipt: receipt)
+        addSession(id, cwd: cwd, title: prompt.title)
+        return deliver(prompt, to: runner, session: id, receipt: receipt)
     }
 
     private var startError: HubError { HubError(503, "Claude couldn't start. Wait for another session to finish, then try again.") }
 
-    private func deliver(_ text: String, to runner: Conversation, session: String, receipt: String) -> Result<String, HubError> {
-        guard runner.send(prompt: text) else { return .failure(HubError(503, "Your prompt didn't reach Claude. Try again.")) }
+    struct Prompt {
+        var text: String, files: [Attached] = []
+        var title: String { text.isEmpty ? files.map(\.name).joined(separator: ", ") : text }
+    }
+
+    /// The files a prompt names must be here already. Nothing if one isn't.
+    func attached(_ ids: [String]) -> [Attached]? {
+        let found = ids.compactMap(files.find)
+        return found.count == ids.count ? found : nil
+    }
+
+    func keepFile(id: String, name: String, _ data: Data) -> Result<Attached, HubError> {
+        files.tidy(keeping: Set((store.state.queues ?? [:]).values.joined().flatMap { $0.files ?? [] }.map(\.id)))
+        return files.add(id: id, name: name, data)
+    }
+
+    private func deliver(_ prompt: Prompt, to runner: Conversation, session: String, receipt: String) -> Result<String, HubError> {
+        var content = Content.text(prompt.text)
+        if !prompt.files.isEmpty {
+            guard let parts = files.content(prompt.text, prompt.files) else { return .failure(HubError(410, "The files for this prompt are no longer on your Mac. Attach them again.")) }
+            content = .parts(parts)
+        }
+        guard runner.send(content) else { return .failure(HubError(503, "Your prompt didn't reach Claude. Try again.")) }
+        prompt.files.filter { !$0.large }.forEach { files.remove($0.id) }       // Claude keeps them in the conversation from here
         errors[session] = nil
         store.remember(receipt: receipt, session: session)
         if let index = store.state.sessions.firstIndex(where: { $0.id == session }) {

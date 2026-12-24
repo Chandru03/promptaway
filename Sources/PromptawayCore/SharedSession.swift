@@ -48,9 +48,9 @@ final class SharedSession: Conversation {
 
     deinit { if !closed { source.cancel() } }
 
-    func send(prompt: String) -> Bool {
+    func send(_ content: Content) -> Bool {
         guard write(["type": "user", "uuid": UUID().uuidString.lowercased(), "session_id": "", "parent_tool_use_id": NSNull(), "origin": ["kind": "human"],
-               "message": ["role": "user", "content": [["type": "text", "text": prompt]]]]) else { return false }
+               "message": ["role": "user", "content": content.parts]]) else { return false }
         stream.setWorking(true)
         return true
     }

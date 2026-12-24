@@ -81,25 +81,27 @@ public enum Transcript {
 
     /// Reads backwards from the end. Conversation files can exceed a gigabyte, so never read one whole.
     /// With `until`, it stops once it has read back to an item that matches.
-    public static func tail(_ url: URL, limit: Int = 80, maxBytes: Int = 24 << 20, until: (TranscriptItem) -> Bool = { _ in false }) -> [TranscriptItem] {
+    public static func tail(_ url: URL, limit: Int = 80, maxBytes: Int = 64 << 20, until: (TranscriptItem) -> Bool = { _ in false }) -> [TranscriptItem] {
         guard let file = try? FileHandle(forReadingFrom: url) else { return [] }
         defer { try? file.close() }
         guard let size = try? file.seekToEnd() else { return [] }
-        var position = size, carry = Data(), groups: [[TranscriptItem]] = [], count = 0, read = 0, found = false
+        var position = size, carry: [Data] = [], groups: [[TranscriptItem]] = [], count = 0, read = 0, found = false
         while position > 0, count < limit, read < maxBytes, !found {
             let step = min(UInt64(1 << 19), position)
             position -= step
             read += Int(step)
             autoreleasepool {
                 try? file.seek(toOffset: position)
-                var chunk = (try? file.read(upToCount: Int(step))) ?? Data()
-                chunk.append(carry)
-                var body = chunk[...]
+                let chunk = (try? file.read(upToCount: Int(step))) ?? Data()
+                // One line can be many megabytes, when it holds a photo or PDF. Its pieces are joined once.
+                var body = Data(), start = chunk.startIndex
                 if position > 0 {
-                    guard let newline = chunk.firstIndex(of: 10) else { carry = chunk; return }
-                    carry = Data(chunk[..<newline])
-                    body = chunk[(newline + 1)...]
+                    guard let newline = chunk.firstIndex(of: 10) else { carry.append(chunk); return }
+                    start = newline + 1
                 }
+                body.append(chunk[start...])
+                carry.reversed().forEach { body.append($0) }
+                carry = [Data(chunk[..<max(chunk.startIndex, start - 1)])]
                 let items = body.split(separator: 10).flatMap { parse($0) }
                 groups.append(items)
                 count += items.count
@@ -147,10 +149,15 @@ public enum Transcript {
             switch block["type"] as? String {
             case "text":
                 var text = block["text"] as? String ?? ""
-                if type == "user" { text = cleanUserText(text) }
+                if type == "user" {
+                    if let file = text.prefixMatch(of: #/<attached_file name="([^"]+)"/#) { return TranscriptItem(id: id, kind: "note", text: "\(file.1) attached", time: time) }
+                    text = cleanUserText(text)
+                }
                 text = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if text.isEmpty { return nil }
                 return TranscriptItem(id: id, kind: type, text: text.clipped(40_000), time: time)
+            case "document" where type == "user":
+                return TranscriptItem(id: id, kind: "note", text: "\((block["title"] as? String ?? "Document").clipped(200)) attached", time: time)
             case "image" where type == "user":
                 return TranscriptItem(id: id, kind: "note", text: "Image attached", time: time)
             case "tool_use":
@@ -280,7 +287,7 @@ final class Follower {
         while let chunk = try? file.read(upToCount: 1 << 20), !chunk.isEmpty {
             offset += UInt64(chunk.count)
             partial.append(chunk)
-            guard let last = partial.lastIndex(of: 10) else { continue }
+            guard chunk.contains(10), let last = partial.lastIndex(of: 10) else { continue }
             items += partial[...last].split(separator: 10).flatMap { Transcript.parse($0) }
             partial = Data(partial[(last + 1)...])
         }

@@ -22,14 +22,15 @@ The Mac's QR code holds `http://<address>:4587/pair#pair=<code>`. A code works o
 | `GET /api/screen?width=<px>&acks=2&audio=1&windows=1` | | The Mac's screen, or one window, as H.264, with taps and keys sent back on the same connection. See below. |
 | `GET /api/health` | | How hard the Mac works: `cpu`, `memory` and `temperature` (percent and °C), `memoryUsed`, `memoryTotal`, `swap` (bytes), `pressure` (1, 2 or 4 from macOS), `heat` (0 to 3), `peakCpu`, `peakMemory`, `peakTemperature`, and `busiest[]` and `largest[]` with `name`, `cpu`, `memory`. Ask every few seconds, only while it's on screen. |
 | `POST /api/away` | `{"on"}` | `{"ok": true}` at once. The connection then drops while the Mac changes networks. Ending it with the lid closed puts the Mac to sleep, so ask first. |
-| `POST /api/unlock` | `{"password"}` | `{"ok": true}`. Types the password at the Mac's lock screen and presses Return. Only through Tailscale or from the Mac itself, only while the screen is locked (`409` otherwise), at most 5 times a minute. Never stored. |
+| `POST /api/unlock` | `{"password"}` | `{"ok": true}`. Types the password at the Mac's lock screen and presses Return. Only through Tailscale or from the Mac itself, only while the screen is locked (`409` otherwise, and also when a closed Mac's displays are asleep, with a message to show), at most 5 times a minute. Never stored. |
 | `GET /api/sessions/<id>/messages` | | `{"items": [...]}`, the most recent 80 |
 | `GET /api/sessions/<id>/recap` | | `{"recap"}`: what the last finished run did. `409` while it works, or if the Mac app didn't see it finish. See Recap. |
 | `POST /api/sessions` | `{"id", "folder", "text", "model"?, "effort"?, "mode"?}` | `{"session"}`. `folder` must be a `path` from the state. |
 | `GET /api/setup?folder=<path>` | | `{"setup"}`: what a new session there would start with |
 | `GET /api/usage?session=<id>&details=1` | | `{"usage"}`: how much of the plan is used. Both parts are optional. Without `session` it's for the Mac's own login. Ask without `details` first: that takes under a second, and with it several. |
 | `POST /api/sessions/<id>/setup` | `{"model"?, "effort"?, "mode"?}` | `{"setup"}` after the change. Works while Claude is working, and for a session that isn't running. `400` or `409` with a reason if it can't be done. |
-| `POST /api/sessions/<id>/prompt` | `{"id", "text", "copy"?}` | `{"session"}`. `409` if `promptMode` is `copy` and `copy` isn't `true`. With it, the prompt starts a copy and the **new id** is returned. While Claude works, the prompt joins `queue` instead. |
+| `POST /api/files/<uuid>?name=<file name>` | the file itself, as `application/octet-stream`, up to 20 MB | `{"file": {"id", "name", "kind", "size", "large"}}`. Only through Tailscale (`403` otherwise). The phone chooses the id, and sending it again changes nothing. `kind` is `photo` (JPEG, PNG, GIF, WebP, up to 3.75 MB and 8000 pixels), `pdf` or `text`. `415` with a reason for anything else. |
+| `POST /api/sessions/<id>/prompt` | `{"id", "text", "files"?, "copy"?}` | `{"session"}`. `409` if `promptMode` is `copy` and `copy` isn't `true`. With it, the prompt starts a copy and the **new id** is returned. While Claude works, the prompt joins `queue` instead. |
 | `POST /api/sessions/<id>/stop` | `{}` | `{"ok": true}`. Also holds waiting prompts |
 | `POST /api/sessions/<id>/move` | `{"now"?}` | `{"ok": true}`. Closes the session where it's open, then prompts work here. While Claude works it waits for the turn to end, unless `now` is `true` |
 | `POST /api/sessions/<id>/queue/<prompt id>/now` | `{}` | `{"ok": true}`. Interrupts the turn and sends this prompt first |
@@ -47,6 +48,7 @@ The Mac's QR code holds `http://<address>:4587/pair#pair=<code>`. A code works o
 - `battery`: percent. Missing on a Mac without one
 - `away`: `on`, `ready`, and `steps[]` with `id`, `state` (`doing`, `done`, `failed`, `setup`), `title`, `text`. Show the words as they are
 - `notices[]`: `id`, `kind`, `title`, `text`, `at`. Notify once per `id`, also in a quiet stream. Stay connected in the background while `away.on`
+- `files`: this Mac takes files. Older ones don't have it, so ask the person to update
 - `lidClosed`: the lid is closed. `/api/screen` then shows a display made of software, which can take about 4 s to start. It answers 409 with a reason to show if away mode is off or not approved. When the lid moves, the Mac ends the connection, and the phone should connect again
 - `sessions[]`: `id`, `title`, `project`, `path`, `status`, `promptMode`, `startedFromPhone`, `updatedAt`, `error`, `closed`, `note`, `needsReload`, `agents`, `move`, `queue[]`, `canBackground`, `workingSince`, `finishedAt`, `outcome`
   - `workingSince`: only while something is left to do: a turn, an agent, or a prompt that will be sent by itself. It stays set between a turn and the next waiting prompt, so use it rather than `status` to tell whether a session is done.
@@ -56,7 +58,7 @@ The Mac's QR code holds `http://<address>:4587/pair#pair=<code>`. A code works o
   - `closed`: not running on the Mac. A prompt opens the same conversation again, with the same id.
   - `note`: why this session can't be prompted, written for the person. Show it as it is when `promptMode` is `copy` or `blocked`, and don't guess a reason.
   - `move`: only for a session that can't be prompted yet. `ready` (idle, can move at once), `busy` (mid-turn: offer to wait, or to stop it), `pending` (moves when the turn ends, and prompts wait)
-  - `queue[]`: `id`, `text`, `held`. Prompts waiting on the Mac for Claude to finish. `held` says why one isn't sent by itself any more. Show it, with Send now and Remove.
+  - `queue[]`: `id`, `text`, `held`, `files[]` (`name`, …). Prompts waiting on the Mac for Claude to finish. `held` says why one isn't sent by itself any more. Show it, with Send now and Remove.
   - `canBackground`: a command is running that can move to the background
   - `needsReload`: reloading its VS Code window would connect it
   - `status`: `needsYou`, `working`, `waitingAtMac`, `idle`
@@ -129,3 +131,11 @@ A notification may use the counts and results, but not the file names, command o
 
 ## Messages
 `id`, `kind` (`user`, `assistant`, `tool`, `result`, `note`), `text`, `tool`, `toolId`, `failed`, `time`. A `result` belongs to the `tool` with the same `toolId`.
+
+## Files with a prompt
+
+Send each file first, then the prompt with `files`: the ids, up to 10 and 20 MB together. `text` may be empty then. `POST /api/sessions` takes `files` too. `410` means the Mac no longer has a file: send them all again. Keep the files on the phone until the prompt is confirmed.
+
+Before sending a photo, make it at most 2000 pixels on its longer side and turn HEIC into JPEG. That also leaves out where it was taken. Check that Tailscale is on, because mobile networks use the same addresses.
+
+In the conversation, each file is a `note`, such as "costs.csv attached".

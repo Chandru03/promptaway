@@ -18,6 +18,7 @@ public struct QueuedPrompt: Codable, Equatable, Sendable {
     public var id: String
     public var text: String
     public var held: String?
+    public var files: [Attached]?
 }
 
 /// For a session we can't join: closing it where it's open and carrying on with the same conversation here.
@@ -86,6 +87,7 @@ public struct Snapshot: Codable, Equatable, Sendable {
     public var macName = ""
     public var editorConnected = false   // VS Code shares the sessions it starts
     public var readiness = Readiness()
+    public var files = true              // takes photos, PDFs and text files with a prompt
     public var locked = false            // the Mac's screen is locked
     public var battery: Int?             // percent, nil without a battery
     public var lidClosed = false
