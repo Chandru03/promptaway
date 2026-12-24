@@ -13,13 +13,17 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -37,6 +41,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
@@ -92,6 +97,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /** [hinge] is the hinge's position in the window when the phone stands half open on a table. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun Chat(model: AppModel, id: String, onBack: (() -> Unit)?, modifier: Modifier = Modifier, hinge: Int? = null) {
     val session = model.mac?.sessions?.firstOrNull { it.id == id }
@@ -102,9 +108,15 @@ fun Chat(model: AppModel, id: String, onBack: (() -> Unit)?, modifier: Modifier 
         Column(upper) {
             Row(Modifier.fillMaxWidth().padding(if (onBack != null) 4.dp else 20.dp, 6.dp, 16.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (onBack != null) IconButton(onBack) { Icon(painterResource(R.drawable.back), "All sessions") }
-                Column {
+                Column(Modifier.weight(1f)) {
                     Text(session?.title ?: if (id == AppModel.NEW) "New session" else "Session closed", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                     if (session != null) Text(session.path, color = palette.soft, maxLines = 1, overflow = TextOverflow.StartEllipsis, style = MaterialTheme.typography.bodySmall)
+                }
+                if (session?.mode == PromptMode.Direct) {
+                    val on = id in model.bells
+                    IconToggleButton(on, { model.ring(session, it) }, Modifier.offset(x = 8.dp)) {
+                        Icon(painterResource(if (on) R.drawable.bell_on else R.drawable.bell), "Tell me when it’s done", tint = if (on) palette.dusk else palette.soft)
+                    }
                 }
             }
             Log(model, id, session, Modifier.weight(1f))
@@ -113,6 +125,10 @@ fun Chat(model: AppModel, id: String, onBack: (() -> Unit)?, modifier: Modifier 
             AnimatedContent(approval, if (hinge != null) Modifier.weight(1f) else Modifier, label = "ask", contentKey = { it?.id }, contentAlignment = Alignment.BottomCenter,
                 transitionSpec = { (slideInVertically(bouncy()) { it / 3 } + fadeIn()) togetherWith fadeOut() }) {
                 if (it != null) AskCard(model, it, Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) else Spacer(Modifier.fillMaxWidth())
+            }
+            val recap = model.recap
+            AnimatedVisibility(recap != null && approval == null && session?.isRunning != true && !WindowInsets.isImeVisible) {
+                if (recap != null) RecapCard(recap, Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) { model.recap = null }
             }
             // A question has its own field. Two at once is confusing, and the keyboard leaves little room.
             if (approval?.questions == null) Composer(model, id, session)
@@ -248,6 +264,35 @@ private fun Grid(table: Block.Table) = Column(Modifier.horizontalScroll(remember
             row.forEachIndexed { c, cell -> Text(styled(cell), Modifier.width(widths[c].dp).padding(end = 12.dp), fontWeight = if (index == 0) FontWeight.Bold else null, style = MaterialTheme.typography.bodyMedium) }
         }
         Box(Modifier.width(widths.sum().dp).height(1.dp).background(palette.line))
+    }
+}
+
+/** For someone who comes back to a finished session: what changed, how the tests went, and whether Claude asks something. */
+@Composable
+private fun RecapCard(recap: Recap, modifier: Modifier, onClose: () -> Unit) {
+    val p = palette
+    var open by rememberSaveable(recap) { mutableStateOf(false) }
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(p.low).heightIn(max = 340.dp).verticalScroll(rememberScrollState()).padding(start = 18.dp, bottom = 16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(recap.title, Modifier.weight(1f), color = if (recap.outcome == "failed") p.bad else p.ink, style = MaterialTheme.typography.titleMedium)
+            IconButton(onClose) { Icon(painterResource(R.drawable.close), "Close recap", Modifier.size(20.dp), tint = p.soft) }
+        }
+        Column(Modifier.padding(end = 18.dp), Arrangement.spacedBy(6.dp)) {
+            recap.question?.let { Text(it, Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(p.lampTint).padding(14.dp, 10.dp), color = p.onLamp) }
+            recap.tests?.let { tests ->
+                val text = recap.tested!!.replaceFirstChar { it.uppercase() } + if (tests.editsAfter) ". Files were changed after that" else ""
+                Text(text, color = if (tests.result == "failed") p.bad else p.ink, style = MaterialTheme.typography.bodyMedium)
+                Text(tests.command, color = p.soft, maxLines = 1, overflow = TextOverflow.Ellipsis, style = Mono)
+            }
+            if (recap.files.isEmpty()) Text("No files changed with Claude’s editing tools", color = p.soft, style = MaterialTheme.typography.bodyMedium)
+            else {
+                val short = if (open || recap.files.size <= 4) recap.files else recap.files.take(3)
+                Text(recap.changed!!, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodyMedium)
+                short.forEach { Text(it, color = p.soft, maxLines = 1, overflow = TextOverflow.StartEllipsis, style = Mono) }
+                if (short.size < recap.files.size) Text("Show ${recap.files.size - short.size} more", Modifier.clip(RoundedCornerShape(8.dp)).clickable { open = true }.padding(vertical = 6.dp), color = p.dusk, style = MaterialTheme.typography.labelLarge)
+            }
+            if (recap.agents > 0) Text(if (recap.agents == 1) "It also used an agent. Files that agent changed aren’t listed here." else "It also used ${recap.agents} agents. Files they changed aren’t listed here.", color = p.soft, style = MaterialTheme.typography.bodySmall)
+        }
     }
 }
 

@@ -19,11 +19,12 @@ The Mac's QR code holds `http://<address>:4587/pair#pair=<code>`. A code works o
 | `GET /api/state` | | The state object below |
 | `GET /api/events?session=<id>` | | Server-sent events. `session` is optional. |
 | `GET /api/events?quiet=1` | | For a phone whose app is closed. See Events. |
-| `GET /api/screen?width=<px>&acks=1` | | The Mac's screen as H.264, with taps and keys sent back on the same connection. See below. |
+| `GET /api/screen?width=<px>&acks=2&audio=1&windows=1` | | The Mac's screen, or one window, as H.264, with taps and keys sent back on the same connection. See below. |
 | `GET /api/health` | | How hard the Mac works: `cpu`, `memory` and `temperature` (percent and °C), `memoryUsed`, `memoryTotal`, `swap` (bytes), `pressure` (1, 2 or 4 from macOS), `heat` (0 to 3), `peakCpu`, `peakMemory`, `peakTemperature`, and `busiest[]` and `largest[]` with `name`, `cpu`, `memory`. Ask every few seconds, only while it's on screen. |
 | `POST /api/away` | `{"on"}` | `{"ok": true}` at once. The connection then drops while the Mac changes networks. Ending it with the lid closed puts the Mac to sleep, so ask first. |
 | `POST /api/unlock` | `{"password"}` | `{"ok": true}`. Types the password at the Mac's lock screen and presses Return. Only through Tailscale or from the Mac itself, only while the screen is locked (`409` otherwise), at most 5 times a minute. Never stored. |
 | `GET /api/sessions/<id>/messages` | | `{"items": [...]}`, the most recent 80 |
+| `GET /api/sessions/<id>/recap` | | `{"recap"}`: what the last finished run did. `409` while it works, or if the Mac app didn't see it finish. See Recap. |
 | `POST /api/sessions` | `{"id", "folder", "text", "model"?, "effort"?, "mode"?}` | `{"session"}`. `folder` must be a `path` from the state. |
 | `GET /api/setup?folder=<path>` | | `{"setup"}`: what a new session there would start with |
 | `GET /api/usage?session=<id>&details=1` | | `{"usage"}`: how much of the plan is used. Both parts are optional. Without `session` it's for the Mac's own login. Ask without `details` first: that takes under a second, and with it several. |
@@ -47,7 +48,10 @@ The Mac's QR code holds `http://<address>:4587/pair#pair=<code>`. A code works o
 - `away`: `on`, `ready`, and `steps[]` with `id`, `state` (`doing`, `done`, `failed`, `setup`), `title`, `text`. Show the words as they are
 - `notices[]`: `id`, `kind`, `title`, `text`, `at`. Notify once per `id`, also in a quiet stream. Stay connected in the background while `away.on`
 - `lidClosed`: the lid is closed. `/api/screen` then shows a display made of software, which can take about 4 s to start. It answers 409 with a reason to show if away mode is off or not approved. When the lid moves, the Mac ends the connection, and the phone should connect again
-- `sessions[]`: `id`, `title`, `project`, `path`, `status`, `promptMode`, `startedFromPhone`, `updatedAt`, `error`, `closed`, `note`, `needsReload`, `agents`, `move`, `queue[]`, `canBackground`
+- `sessions[]`: `id`, `title`, `project`, `path`, `status`, `promptMode`, `startedFromPhone`, `updatedAt`, `error`, `closed`, `note`, `needsReload`, `agents`, `move`, `queue[]`, `canBackground`, `workingSince`, `finishedAt`, `outcome`
+  - `workingSince`: only while something is left to do: a turn, an agent, or a prompt that will be sent by itself. It stays set between a turn and the next waiting prompt, so use it rather than `status` to tell whether a session is done.
+  - `finishedAt`: when all of that was over. Only one of the two is present. Remember the last value you told the person about, and a larger one is news, also after a lost connection.
+  - `outcome`: `done`, `failed` or `stopped`. Missing if the Mac can't tell.
   - `agents`: how many agents are working in it right now
   - `closed`: not running on the Mac. A prompt opens the same conversation again, with the same id.
   - `note`: why this session can't be prompted, written for the person. Show it as it is when `promptMode` is `copy` or `blocked`, and don't guess a reason.
@@ -79,6 +83,18 @@ Open the event stream first and load messages after its first event. That way no
 - **Sound:** with `audio=1`, flags 4 carry one Opus packet each, 20 ms of 48 kHz stereo at 128 kbit/s, using the standard 312 samples of delay. Send `{"t":"audio","on":false}` to stop it. The Mac doesn't drop sound to make room for video, so a player should buffer about 100 ms to ride out the network, as Android's `SoundBuffer` does.
 - **Up:** one line of JSON per action, as described in `Sources/PromptawayCore/InputControl.swift`. With `acks=2`, send `{"t":"got","c":<capture time>}` as soon as a frame arrives and `{"t":"ack","c":<capture time>}` when it's shown. The Mac sends a new frame only while few are on their way, and repeats the last picture until it's shown. `acks=1` is for older apps that only send `ack`. Never skip a frame: each builds on the one before. The size can change with any key frame: on a slow link frames are smaller while a lot moves.
 
+### One window
+VS Code or Chrome alone, given the shape of the phone's picture so its text is large. Add `windows=1` to the request. A Mac app that can do it answers right after connecting. If it says nothing about `apps`, it's an older one: offer no choice, and send none of this.
+- **Down,** as JSON with flags 2, any of these together:
+  - `apps[]`: `id`, `name`, `windows[]` and `note` (why there are none). Windows have `id`, `title`, `detail` and `state`, which says why one can't be seen on the Mac right now, such as `Minimised`. It can still be chosen.
+  - `view`: what the picture shows. `window` 0 is the whole screen. Otherwise also `app`, `title`, `detail`, and `problem` when the window can't be seen any more. Show the problem as it is, in place of the picture. With `again`, sending `show` for the same window may bring it back.
+  - `notice`: a sentence for the person, for example when a window couldn't be shown. Nothing changed then, unless `view` says so.
+- **Up:**
+  - `{"t":"windows"}` asks for `apps` again. Do it when the person taps an app. With one window, show it straight away.
+  - `{"t":"show","window":<id>,"w":<width>,"h":<height>,"px":<pixels>}` shows one. `w` and `h` are the room for the picture in the phone's own points, and `px` is its width in pixels. Send it again when that room changes, such as after folding, but not when the phone's keyboard opens. `{"t":"show","window":0}` goes back to the whole screen.
+
+Taps count from 0 to 1 across the picture, whatever it shows. All phones that watch share one picture, and the newest choice counts. The Mac puts the window back as it was on `show` 0, when another is chosen, and 4 seconds after the phone is gone, so ask for the window again after reconnecting. While one window shows, only its app is heard. Titles can be private: show them, but don't store them or put them in a log.
+
 ## Setup
 The Mac writes the names, and offers only what this session's own Claude has. Never keep a list of models in an app.
 - `models[]`: `id`, `name`, `detail`, `efforts` (ids, empty if it has no effort setting), `auto` (can use the mode `auto`), `older` (show these behind a button)
@@ -100,6 +116,16 @@ Open a window with this when the person chooses or sends `/usage`, `/cost` or `/
 
 ## Agents
 `id`, `name`, `task`, `doing` (its latest step), `steps`, `state` (`working`, `done`, `failed`, `stopped`), `startedAt`. The last six finished ones stay in the list.
+
+## Recap
+From the person's prompt to the end of the run, read from the conversation when asked.
+- `seconds`, `outcome`
+- `files[]`: changed with Claude's own editing tools. Changes made by commands aren't in it.
+- `agents`: how many agents it used. What they changed isn't known, so say so.
+- `tests`: the last test run, with `command`, `result` (`passed`, `failed`, or `unclear` when the command hides how it ended, as `| tail` does) and `editsAfter` (files changed after it). Never show `unclear` as passed.
+- `question`: the last sentence of Claude's last message, if it's a question
+
+A notification may use the counts and results, but not the file names, command or question.
 
 ## Messages
 `id`, `kind` (`user`, `assistant`, `tool`, `result`, `note`), `text`, `tool`, `toolId`, `failed`, `time`. A `result` belongs to the `tool` with the same `toolId`.

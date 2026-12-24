@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- One UI's card and Now Bar are light or dark with the phone. -->
+    <color name="live_time">#B3000000</color>
+</resources>

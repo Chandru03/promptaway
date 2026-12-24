@@ -1,5 +1,6 @@
 package com.promptaway.android
 
+import java.io.File
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -144,6 +145,99 @@ class LogicTest {
         val mixed = Alert.of(listOf(asks("1", "a"), asks("2", "b", "Bash", false)))!!
         assertEquals("2 requests are waiting", mixed.title)
         assertEquals(false, mixed.toString().contains("secret"))
+    }
+
+    private fun runs(id: String, status: String, more: String = "") = """{"id":"$id","title":"Title of $id","status":"$status","promptMode":"direct"$more}"""
+    private fun live(vararg sessions: String) = Live.of(Wire.state(JSONObject("""{"sessions":[${sessions.joinToString()}]}""")).sessions)
+
+    @Test fun oneAgentAtAGlance() {
+        assertNull(live())
+        val one = live(runs("a", "working", ""","workingSince":100.5,"agents":2"""))!!
+        assertEquals("Title of a", one.title); assertEquals("Working with 2 agents", one.text)
+        assertEquals("the status bar shows the time instead", null, one.chip); assertEquals(100.5, one.since!!, 0.0)
+        assertEquals("An agent is working", one.hidden); assertEquals("a", one.session)
+        val asking = live(runs("a", "needsYou", ""","workingSince":100"""))!!
+        assertEquals("Needs you", asking.chip); assertEquals("Needs you", asking.text)
+        assertEquals("a pause between two prompts isn't the end", "Working", live(runs("a", "idle", ""","workingSince":100"""))!!.text)
+        val done = live(runs("a", "idle", ""","finishedAt":130,"outcome":"done""""))!!
+        assertEquals("Done", done.chip); assertNull(done.since)
+        assertEquals("Error", live(runs("a", "idle", ""","finishedAt":130,"outcome":"failed""""))!!.chip)
+    }
+
+    @Test fun severalAgentsAtAGlance() {
+        val all = live(runs("a", "idle", ""","finishedAt":9,"outcome":"done""""), runs("b", "working", ""","workingSince":50"""), runs("c", "needsYou", ""","workingSince":40"""), runs("d", "working", ""","workingSince":60"""))!!
+        assertEquals("1 needs you, 2 working", all.title)
+        assertEquals("Needs you: Title of c\nWorking: Title of b, Title of d", all.text)
+        assertEquals(listOf(Live.Part.NeedsYou, Live.Part.Working, Live.Part.Working, Live.Part.Done), all.parts)
+        assertEquals("tapping opens the one that waits", "c", all.session); assertEquals(40.0, all.since!!, 0.0)
+        assertFalse("the locked screen names no session", all.hidden.contains("Title"))
+        val busy = live(runs("a", "working"), runs("b", "idle"))!!
+        assertEquals("Working: Title of a\nFinished: Title of b", busy.text)
+        assertEquals("Working: Title of a\nEnded: Title of b (error)", live(runs("a", "working"), runs("b", "idle", ""","outcome":"failed""""))!!.text)
+        assertEquals("An agent stopped with an error", live(runs("a", "idle", ""","outcome":"failed""""))!!.hidden)
+        assertEquals("Title of a (error), Title of b", live(runs("b", "idle", ""","outcome":"done""""), runs("a", "idle", ""","outcome":"failed""""))!!.text)
+        assertEquals("1 working, 1 finished", busy.title); assertEquals("1 working", busy.chip); assertNull(busy.session)
+        assertEquals("Both agents have finished", live(runs("a", "idle"), runs("b", "idle"))!!.title)
+        assertEquals("the title already says they work", "Title of a, Title of b", live(runs("a", "working"), runs("b", "working"))!!.text)
+    }
+
+    /** The names in values/bots.xml, which scripts/make-bots.py writes. */
+    private val pictures = Regex("<array name=\"bots_moving\">(.*?)</array>", RegexOption.DOT_MATCHES_ALL).find(File("src/main/res/values/bots.xml").readText())!!.groupValues[1]
+        .let { Regex("<item>(?:@drawable/)?(.*?)</item>").findAll(it).map { m -> m.groupValues[1] }.toList() }
+
+    @Test fun botsShowWhatTheAgentsDo() {
+        fun bots(vararg sessions: String) = live(*sessions)!!.let { pictures[Bots.scene(it.parts, it.helpers)] }
+        var next = 0
+        fun works() = runs("w${next++}", "working")
+        fun over(outcome: String) = runs("o${next++}", "idle", ""","outcome":"$outcome"""")
+        val asks = runs("b", "needsYou")
+        for (n in 1..5) assertEquals("bots_$n", bots(*Array(n) { works() }))
+        assertEquals("the title has the number", "bots_5", bots(*Array(9) { works() })); assertEquals("9 agents working", live(*Array(9) { works() })!!.title)
+        assertEquals("helpers play along", "bots_3", bots(runs("a", "working", ""","agents":2""")))
+        assertEquals("2 agents helping", live(runs("a", "working", ""","agents":2"""))!!.brief); assertEquals("1 agent helping", live(runs("a", "working", ""","agents":1"""))!!.brief)
+        assertEquals("but aren't mixed up with sessions", "bots_2", bots(runs("a", "working", ""","agents":2"""), works()))
+        assertEquals("bots_need", bots(asks)); assertEquals("bots_need_2_nap", bots(works(), asks, works(), over("done"))); assertEquals("bots_need_error", bots(over("failed"), asks))
+        assertEquals("bots_1_nap", bots(works(), over("stopped"))); assertEquals("an error isn't hidden by those that are done", "bots_2_error", bots(works(), works(), over("done"), over("failed")))
+        assertEquals("bots_done_1", bots(over("done"))); assertEquals("bots_done_2", bots(over("done"), over("done"))); assertEquals("bots_done_3", bots(*Array(7) { over("done") }))
+        assertEquals("bots_error", bots(over("failed"))); assertEquals("bots_errors", bots(over("done"), over("failed"))); assertEquals("bots_stopped", bots(over("stopped")))
+        val mixed = live(over("done"), over("failed"))!!
+        assertEquals("1 with an error, 1 finished", mixed.title); assertEquals("1 error", mixed.chip); assertEquals("an error isn't called done", "1 error", mixed.brief)
+        assertEquals("Error", live(over("failed"))!!.brief); assertEquals("Stopped", live(over("stopped"))!!.brief); assertEquals("2 agents stopped with an error", live(over("failed"), over("failed"))!!.title)
+        fun chip(vararg sessions: String) = pictures[Bots.chip(live(*sessions)!!.parts)]
+        assertEquals("bots_chip_need", chip(works(), asks)); assertEquals("bots_chip_work", chip(works(), over("failed"))); assertEquals("bots_chip_error", chip(over("failed"), over("done"))); assertEquals("bots_chip_done", chip(over("done"), over("stopped"))); assertEquals("bots_chip_stopped", chip(over("stopped")))
+        assertEquals("1 working, 1 with an error", live(works(), over("failed"))!!.title); assertEquals("2 need you", live(asks, runs("c", "needsYou"))!!.chip)
+        assertEquals("1 needs you", live(works(), asks)!!.brief); assertEquals("Needs you", live(asks)!!.brief); assertEquals("2 working", live(works(), works())!!.brief)
+        assertEquals("Working", live(works())!!.brief); assertEquals("All done", live(over("done"), over("done"))!!.brief); assertEquals("Done", live(over("done"))!!.brief)
+    }
+
+    /** One UI's pill gives the row 471 by 125 pixels on a Z Fold 8, and 25 of them stay empty below the bots. Pictures are drawn at 7 pixels for each of theirs, 25 high. */
+    @Test fun botsFitSamsungsPill() {
+        val parts = Live.Part.entries
+        val every = (1..6).flatMap { n -> parts.flatMap { a -> parts.flatMap { b -> parts.map { c -> List(n) { a } + b + c } } } } + parts.map { listOf(it) }
+        for (mix in every) for (name in listOf(pictures[Bots.scene(mix)], pictures[Bots.chip(mix)])) assertTrue("$mix has a picture", File("src/main/res/drawable-nodpi/${name}_film.webp").exists())
+        for (name in pictures.filter { it.startsWith("bots_") && "chip" !in it }) {
+            val head = File("src/main/res/drawable-nodpi/${name}_film.webp").readBytes()
+            fun size(at: Int) = (0..2).sumOf { (head[at + it].toInt() and 255) shl (8 * it) } + 1
+            assertEquals(name, 25 * 7, size(27))
+            val each = minOf(100f / 25, 471f / (size(24) / 7))
+            if (name != "bots_need_4_error" && name != "bots_need_5_error") assertEquals("$name is sharp", 4f, each, 0f)
+            assertTrue("$name is at least 3.4 pixels for each", each >= 3.4f)
+            assertTrue("the time fits beside those at work", !Regex("bots_\\d").matches(name) || 471 - size(24) / 7 * 4 >= 131)
+        }
+    }
+
+    @Test fun recapsCountButNeverName() {
+        val recap = Wire.recap(JSONObject("""{"seconds":372,"outcome":"done","files":["src/secret.ts","b.ts"],"agents":1,"tests":{"command":"npm test","result":"passed","editsAfter":false},"question":"Push it?"}"""))
+        assertEquals("Done in 6 min. 2 files changed, tests passed, it has a question for you", recap.line)
+        assertEquals("Done in 6 min. 2 files changed, tests passed before its last edits, it has a question for you", recap.copy(tests = recap.tests!!.copy(editsAfter = true)).line)
+        assertEquals("Done in 45 s", Wire.recap(JSONObject("""{"seconds":45,"outcome":"done","files":[]}""")).line)
+        assertEquals("Stopped with an error after 1 h 5 min. Tests ran, result unclear", Recap(3900.0, "failed", tests = Recap.Tests("x", "unclear", false)).line)
+        assertEquals("1 min", Recap.duration(60.0)); assertEquals("2 h", Recap.duration(7200.0))
+    }
+
+    @Test fun olderMacAppsSayNothingAboutEndings() {
+        val session = Wire.state(JSONObject("""{"sessions":[${runs("a", "working")}]}""")).sessions.single()
+        assertTrue(session.isRunning && session.workingSince == null && session.finishedAt == null && session.outcome == null)
     }
 
     @Test fun staysConnectedOnlyWhileAnAgentIsBusy() {
@@ -407,5 +501,50 @@ class LogicTest {
             assertEquals(kind, JSONObject(line).getString("t")); assertEquals(1_798_100_000_123, JSONObject(line).getLong("c"))
             assertTrue("short enough for the Mac to read it as a confirmation", line.length < 64)
         }
+    }
+
+    // One window of the Mac
+
+    private val windowsRow = """{"apps":[{"id":"code","name":"VS Code","windows":[{"id":11,"title":"weather-app","detail":"forecast.ts"},{"id":13,"title":"recipes","detail":"","state":"Minimised"}]},
+        {"id":"chrome","name":"Chrome","windows":[{"id":21,"title":"News","detail":""}]}],"view":{"window":0}}"""
+    private fun picker(sent: MutableList<Input>) = WindowPicker().apply { send = { sent += it }; resized(PictureArea(932, 352, 2184)); connecting() }
+
+    @Test fun oneWindowOpensAtOnceAndSeveralAreListed() {
+        val sent = mutableListOf<Input>(); val p = picker(sent)
+        assertNull(p.apps)
+        p.heard(JSONObject(windowsRow))
+        p.tap("chrome"); assertEquals("windows", sent.last().t)
+        p.heard(JSONObject(windowsRow))
+        JSONObject(sent.last().json()).let { assertEquals("show", it.getString("t")); assertEquals(listOf(21, 932, 352, 2184), listOf("window", "w", "h", "px").map(it::getInt)) }
+        assertNull(p.list)
+        p.heard(JSONObject("""{"view":{"window":21,"app":"chrome","title":"News","detail":""}}"""))
+        assertEquals("News", p.view.title); assertNull(p.opening)
+        p.tap("code"); p.heard(JSONObject(windowsRow.replace("\"window\":0", "\"window\":21")))
+        assertEquals(listOf("weather-app", "recipes"), p.list?.windows?.map { it.title }); assertEquals("Minimised", p.list?.windows?.last()?.state)
+        p.choose(p.list!!.windows[0]); assertNull(p.list); assertEquals(11L, sent.last().c)
+        p.whole(); assertEquals(0L, sent.last().c)
+    }
+
+    @Test fun theChosenWindowComesBackAfterADroppedConnection() {
+        val sent = mutableListOf<Input>(); val p = picker(sent)
+        p.heard(JSONObject(windowsRow)); p.choose(MacWindow(11, "weather-app")); p.heard(JSONObject("""{"view":{"window":11,"app":"code","title":"weather-app"}}"""))
+        p.connecting(); sent.clear()
+        p.heard(JSONObject(windowsRow)); assertEquals(listOf(11L), sent.map { it.c })
+        // Folding while it's shown gives it a new shape. The same shape again asks for nothing.
+        p.heard(JSONObject("""{"view":{"window":11,"app":"code","title":"weather-app"}}""")); sent.clear()
+        p.resized(PictureArea(475, 375, 1080)); p.resized(PictureArea(475, 375, 1080)); assertEquals(1, sent.size)
+        p.forget(); p.heard(JSONObject(windowsRow)); assertEquals(1, sent.size)
+    }
+
+    @Test fun theMacsReasonsAreShown() {
+        val sent = mutableListOf<Input>(); val p = picker(sent)
+        p.heard(JSONObject(windowsRow)); p.tap("chrome")
+        p.heard(JSONObject("""{"apps":[{"id":"chrome","name":"Chrome","windows":[],"note":"Chrome isn’t open on your Mac."}]}"""))
+        assertEquals("Chrome isn’t open on your Mac.", p.note); assertNull(p.list)
+        p.heard(JSONObject("""{"view":{"window":11,"app":"code","title":"a","problem":"That window was closed on your Mac.","again":false}}"""))
+        assertEquals("That window was closed on your Mac.", p.view.problem); assertFalse(p.view.again)
+        sent.clear(); p.resized(PictureArea(475, 375, 1080)); assertTrue(sent.isEmpty())
+        // An older Mac app says nothing about windows, so nothing is offered and nothing is sent.
+        val old = picker(sent); old.resized(PictureArea(100, 100, 400)); assertNull(old.apps); assertTrue(sent.isEmpty())
     }
 }

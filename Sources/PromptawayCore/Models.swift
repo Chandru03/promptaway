@@ -44,6 +44,9 @@ public struct SessionInfo: Codable, Identifiable, Equatable, Sendable {
     public var move: Move?
     public var queue: [QueuedPrompt] = []
     public var canBackground = false     // a command is running that can move to the background
+    public var workingSince: Double?     // only while there's something left to do, including waiting prompts and agents
+    public var finishedAt: Double?       // when all of that was over, if we saw it happen
+    public var outcome: String?          // how it ended: done, failed or stopped. Empty if we can't tell
 }
 
 public struct Question: Codable, Equatable, Sendable {
@@ -100,7 +103,8 @@ public struct Snapshot: Codable, Equatable, Sendable {
         result.notices = notices
         result.sessions = sessions.filter { !$0.closed }.map {
             SessionInfo(id: $0.id, title: $0.title, project: $0.project, path: "", status: $0.status, promptMode: $0.promptMode, startedFromPhone: $0.startedFromPhone,
-                        updatedAt: 0, move: $0.move, queue: $0.queue.map { QueuedPrompt(id: $0.id, text: "", held: $0.held) })
+                        updatedAt: 0, agents: $0.agents, move: $0.move, queue: $0.queue.map { QueuedPrompt(id: $0.id, text: "", held: $0.held) },
+                        workingSince: $0.workingSince, finishedAt: $0.finishedAt, outcome: $0.outcome)
         }.sorted { $0.id < $1.id }
         result.approvals = approvals.map { var one = $0; one.detail = ""; one.summary = ""; one.questions = one.questions.map { _ in [] }; return one }
         return result
@@ -115,6 +119,9 @@ public struct TranscriptItem: Codable, Equatable, Sendable {
     public var toolId: String?
     public var failed: Bool?
     public var time: String?
+    /// A command exactly as it was run, line breaks included. Only for the recap, so it isn't sent.
+    var command: String?
+    private enum CodingKeys: String, CodingKey { case id, kind, text, tool, toolId, failed, time }
 }
 
 public struct Device: Codable, Identifiable, Equatable, Sendable {

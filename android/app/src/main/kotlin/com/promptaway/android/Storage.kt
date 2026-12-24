@@ -42,6 +42,20 @@ class Storage(context: Context) {
         get() = prefs.getBoolean("askedToNotify", false)
         set(value) = prefs.edit().putBoolean("askedToNotify", value).apply()
 
+    /** Sessions the person wants to hear about, each with the last ending they know of, in the Mac's time. */
+    var tell: Map<String, Double>
+        get() = runCatching { JSONObject(prefs.getString("tell", "{}")!!).run { keys().asSequence().associateWith { getDouble(it) } } }.getOrDefault(emptyMap())
+        private set(value) = prefs.edit().putString("tell", JSONObject(value).toString()).apply()
+
+    /** The last hundred are plenty. Conversations come and go. */
+    fun tell(session: String, since: Double) { tell = (tell - session + (session to since)).entries.toList().takeLast(100).associate { it.toPair() } }
+    fun dontTell(session: String) { tell = tell - session }
+
+    /** Finished, but the recap wasn't looked at yet. */
+    var unread: Set<String>
+        get() = prefs.getStringSet("unread", null).orEmpty().toSet()
+        set(value) = prefs.edit().putStringSet("unread", value).apply()
+
     var unsent: List<Unsent>
         get() = runCatching {
             val array = JSONArray(prefs.getString("unsent", "[]"))

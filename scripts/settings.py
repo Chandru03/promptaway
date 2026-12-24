@@ -101,7 +101,10 @@ try:
     ok("phone sees an agent at work", bool(until(lambda: any(a["state"] == "working" for list in phone.agents() for a in list))) and bool(until(lambda: any(s["agents"] == 1 for s in sessions()), 5)))
     late = Phone(id); phones.append(late)
     ok("a phone that opens it now sees the agent too", bool(until(lambda: any(list for list in late.agents()), 5)))
-    ok("and sees it finish", bool(until(lambda: phone.agents() and any(a["state"] == "done" and a["name"] == "Explore" for a in phone.agents()[-1]), 45)) and bool(until(lambda: all(s["agents"] == 0 for s in sessions()), 5)))
+    def allow():         # the agent sometimes looks for the file with a command that needs permission
+        for a in call("/api/state")["approvals"]:
+            if a["sessionId"] == id: call(f"/api/approvals/{a['id']}", {"allow": True})
+    ok("and sees it finish", bool(until(lambda: allow() or phone.agents() and any(a["state"] == "done" and a["name"] == "Explore" for a in phone.agents()[-1]), 45)) and bool(until(lambda: all(s["agents"] == 0 for s in sessions()), 5)))
     until(lambda: len(results()) > before)
     ok("editor never sees Promptaway's own replies", not any("promptaway-" in json.dumps(r) for r in rows if r["type"] == "control_response"))
 

@@ -128,6 +128,8 @@ do {
     b.sessions = [info(.idle, at: 1)]
     check("an agent finishing does", a.quiet != b.quiet)
     a.approvals = [Approval(id: "x", sessionId: "s", sessionTitle: "T", project: "p", tool: "Bash", summary: "rm", detail: "rm secret", questions: nil, createdAt: 0)]
+    b.sessions = [info(.working, at: 1)]; b.sessions[0].agents = 2
+    check("so does an agent it starts", a.quiet != b.quiet)
     check("the request's text stays on the Mac", a.quiet.approvals.count == 1 && a.quiet.approvals[0].detail.isEmpty && a.quiet.approvals[0].summary.isEmpty)
 }
 
@@ -213,6 +215,62 @@ do {
     wait.wait()
     check("this Mac's health can be read", now.memoryTotal > 0 && now.memory > 5 && now.memory <= 100 && (0...100).contains(now.cpu) && !now.largest.isEmpty)
     print("        cpu \(now.cpu)%, memory \(now.memory)%, swap \(Stress.size(now.swap)), pressure \(now.pressure), \(now.temperature.map { "\($0) °C" } ?? "no temperature"), heat \(now.heat), most \(now.busiest.first?.name ?? "-")")
+}
+
+// When a run of work is over
+do {
+    var run = Run.follow(nil, busy: false, now: 1, outcome: nil)
+    check("an idle session has no run", run == nil)
+    run = Run.follow(run, busy: true, now: 10, outcome: nil)
+    run = Run.follow(run, busy: false, now: 20, outcome: "done")
+    check("a pause isn't the end", run?.finishedAt == nil && run?.startedAt == 10)
+    run = Run.follow(run, busy: true, now: 21, outcome: nil)
+    run = Run.follow(run, busy: false, now: 30, outcome: "done")
+    run = Run.follow(run, busy: false, now: 32.5, outcome: "done")
+    check("staying quiet is, from when it went quiet", run == Run(startedAt: 10, quietSince: 30, finishedAt: 30, outcome: "done"))
+    check("it ends only once", Run.follow(run, busy: false, now: 90, outcome: "failed") == run)
+    check("the next prompt starts a new one", Run.follow(run, busy: true, now: 99, outcome: nil) == Run(startedAt: 99))
+    var session = SessionInfo(id: "s", title: "T", project: "p", path: "/p", status: .idle, promptMode: .direct, startedFromPhone: false, updatedAt: 0)
+    check("idle is over", !session.isBusy)
+    session.agents = 1; check("an agent still working isn't", session.isBusy); session.agents = 0
+    session.queue = [QueuedPrompt(id: "q", text: "x")]; check("nor a prompt about to go", session.isBusy)
+    session.queue[0].held = "Stopped"; check("a held one waits for the person", !session.isBusy)
+}
+
+// The recap says only what's certain
+do {
+    func call(_ id: String, _ name: String, _ input: [String: Any], _ result: String, failed: Bool = false) -> [TranscriptItem] {
+        Transcript.parse(line(["type": "assistant", "uuid": "c" + id, "message": ["content": [["type": "tool_use", "id": id, "name": name, "input": input]]]]))
+            + user([["type": "tool_result", "tool_use_id": id, "content": result, "is_error": failed]])
+    }
+    func says(_ text: String) -> [TranscriptItem] { Transcript.parse(line(["type": "assistant", "uuid": "z", "message": ["content": text]])) }
+    func recap(_ items: [TranscriptItem]) -> Recap { Recap(items, cwd: "/w/app", seconds: 60, outcome: "done") }
+    func tests(_ command: String, _ result: String = "ok", failed: Bool = false) -> String? { recap(call("1", "Bash", ["command": command], result, failed: failed)).tests?.result }
+
+    let all = recap(call("1", "Edit", ["file_path": "/w/app/src/a.ts"], "ok") + call("2", "Edit", ["file_path": "/w/app/src/a.ts"], "ok")
+        + call("3", "Write", ["file_path": "/w/app/no.ts"], "refused", failed: true) + call("4", "Write", ["file_path": "/other/b.ts"], "ok")
+        + call("5", "Bash", ["command": "npm test"], "ok") + call("6", "Agent", ["prompt": "look"], "ok") + says("All done.\n\n**Shall I open a pull request?**"))
+    check("changed files are listed once, refused ones never", all.files == ["src/a.ts", "/other/b.ts"])
+    check("its question is found", all.question == "Shall I open a pull request?")
+    check("agents are counted, tests recognised", all.agents == 1 && all.tests == .init(command: "npm test", result: "passed", editsAfter: false))
+    check("only the question itself", recap(says("Both are done, see v1.2. The tests passed. Shall I commit this?")).question == "Shall I commit this?")
+    check("no question when it only reports", recap(says("Why did it fail?\nThe date was wrong.")).question == nil)
+    check("edits after the tests are noticed", recap(call("1", "Bash", ["command": "pytest"], "ok") + call("2", "Edit", ["file_path": "/w/app/x"], "ok")).tests?.editsAfter == true)
+    check("tests that failed", tests("cd app && npm run test:unit 2>&1", "Exit code 1\nnope", failed: true) == "failed")
+    check("a pipe hides how tests ended", tests("npm test 2>&1 | tail -5") == "unclear" && tests("npm test || true") == "unclear" && tests("npm test; echo hi") == "unclear")
+    check("so does a line after them", tests("npm test\necho finished") == "unclear")
+    check("a refused or background run proves nothing", tests("npm test", "The user denied this", failed: true) == "unclear" && tests("npm test", "Command running in background with ID: b1") == "unclear")
+    check("a failed build isn't a failed test", tests("npm run build && npm test", "Exit code 2", failed: true) == "unclear" && tests("npm run build && npm test") == "passed")
+    check("tests are recognised", ["swift test", "CI=1 npx vitest run", "python3 -m pytest -q", "./gradlew :app:testDebugUnitTest", "bench --site a run-tests", "go test ./...", "vendor/bin/phpunit"].allSatisfy { tests($0) == "passed" })
+    check("things that only look like tests aren't", ["cat test.txt", "npm install jest", "grep -r pytest .", "git commit -m 'npm test'", "ls tests", "npm run build"].allSatisfy { tests($0) == nil })
+    func at(_ second: Int, _ kind: String, _ id: String) -> TranscriptItem { TranscriptItem(id: id, kind: kind, text: "", time: Recap.stamp(1_766_570_400 + Double(second))) }
+    let old = [at(0, "user", "old"), at(1, "tool", "t0"), at(18, "assistant", "a0")]
+    func from(_ items: [TranscriptItem]) -> [String] { Recap.since(Recap.stamp(1_766_570_417), old + items).map(\.id) }
+    check("a run starts at its prompt", from([at(23, "user", "new"), at(25, "tool", "t1")]) == ["new", "t1"])
+    let late = [at(0, "user", "old"), at(1, "tool", "t0"), at(10, "user", "new"), at(12, "tool", "t1"), at(30, "tool", "t2"), at(31, "user", "more"), at(33, "tool", "t3")]
+    check("also when we joined after it began", Recap.since(Recap.stamp(1_766_570_425), late).map(\.id) == ["new", "t1", "t2", "more", "t3"])
+    check("times are read back", Recap.time(Recap.stamp(1_766_570_400.5)) == 1_766_570_400.5)
+    check("times compare as text", Recap.stamp(1_766_570_400.5) == "2025-12-24T10:00:00.500Z")
 }
 
 // Unlocking: the password is typed with ordinary keys wherever the US layout has them
@@ -491,6 +549,124 @@ check("a picture equal to the last one hasn't changed", ScreenShare.changed(blan
 check("a typed line of text is a small change", ScreenShare.changed(blank, typed) < 0.04)
 check("an opening window is a big one", ScreenShare.changed(blank, opened) > 0.3)
 check("so is a page of text that scrolls", ScreenShare.changed(page(0), page(9)) > 0.04)
+
+// One window instead of the whole screen, on a made-up desktop
+do {
+    let inner = OneWindow.Area(w: 932, h: 352, px: 2184), cover = OneWindow.Area(w: 475, h: 375, px: 1080), tall = OneWindow.Area(w: 932, h: 704, px: 2184)
+    let free = CGRect(x: 0, y: 33, width: 1470, height: 838)
+    for (name, area) in [("unfolded", inner), ("cover", cover), ("without controls", tall)] {
+        let f = OneWindow.fit(area, in: free)
+        check("a window fits the picture, \(name)", abs(f.width / f.height - area.w / area.h) < 0.02 && free.contains(f) && f.maxX == free.maxX)
+        check("and its text stays readable, \(name)", area.w / f.width > 0.65 && f.width >= 640 && f.height >= 479)
+    }
+    check("a tiny screen still gives a usable size", OneWindow.fit(inner, in: CGRect(x: 0, y: 25, width: 1024, height: 640)).height >= 360)
+
+    let code = OneWindow.apps[0], chrome = OneWindow.apps[1]
+    check("a VS Code window is known by its folder", OneWindow.names("● main.swift — garden", code) == ("garden", "main.swift"))
+    check("or by whatever its title says", OneWindow.names("Welcome", code) == ("Welcome", "") && OneWindow.names("", code) == ("VS Code", ""))
+    check("Chrome's own name is left out", OneWindow.names("News - Today - Google Chrome - Work", chrome) == ("News - Today", ""))
+
+    let home = folder.appendingPathComponent("windows")
+    try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+    let saved = home.appendingPathComponent("window.json")
+    let desk = TestDesktop(), input = InputControl(), phone = UUID()
+    var target: ScreenShare.Target?, heard: [[String: Any]] = []
+    let guarding = NSLock()
+    func made(_ desktop: TestDesktop) -> OneWindow { OneWindow(desktop: desktop, folder: home, input: input, patience: 0.2) { target = $0 } }
+    let one = made(desk)
+    func show(_ id: Int, _ area: OneWindow.Area = inner) { one.handle(["t": "show", "window": id, "w": area.w, "h": area.h, "px": area.px], from: phone); one.settle() }
+    func at(_ id: CGWindowID) -> CGRect { desk.windows().first { $0.id == id }!.frame }
+    func view() -> [String: Any] { guarding.lock(); defer { guarding.unlock() }; return heard.last { $0["view"] != nil }?["view"] as? [String: Any] ?? [:] }
+    func said() -> String { guarding.lock(); defer { guarding.unlock() }; return heard.last?["notice"] as? String ?? "" }
+    func look() { one.noticed(after: 0.01); Thread.sleep(forTimeInterval: 0.08); one.settle() }
+    one.join(phone) { row in guarding.lock(); heard.append(row); guarding.unlock() }
+    one.settle()
+
+    let apps = heard.first?["apps"] as? [[String: Any]] ?? []
+    let windows = apps.map { $0["windows"] as? [[String: Any]] ?? [] }
+    check("only VS Code and Chrome are offered", apps.compactMap { $0["id"] as? String } == ["code", "chrome"])
+    check("with their real windows, and what's minimised", windows.map(\.count) == [3, 1] && windows[0].last?["state"] as? String == "Minimised" && windows[0][0]["title"] as? String == "weather-app")
+
+    let before = at(11), second = at(12)
+    show(11)
+    check("a chosen window gets the shape of the phone's picture", at(11) == OneWindow.fit(inner, in: desk.free) && target?.rect == at(11) && target?.px == 2184)
+    check("the app's other windows aren't in the picture", target?.hide.isSuperset(of: [12]) == true && target?.pid == 100)
+    check("the phone hears which one it is", view()["window"] as? Int == 11 && view()["title"] as? String == "weather-app" && view()["problem"] == nil)
+    check("its old size is kept, without its title", (try? String(contentsOf: saved, encoding: .utf8)).map { $0.contains("old") && !$0.contains("weather") } == true)
+    check("taps count from its corner", InputControl.place(0.5, 0, in: input.view!) == CGPoint(x: at(11).minX + (at(11).width - 1) / 2, y: at(11).minY))
+    check("and the pointer stays in it", InputControl.keep(.zero, in: input.view!) == at(11).origin)
+
+    show(11, cover)
+    check("folding gives it a new shape", at(11) == OneWindow.fit(cover, in: desk.free) && target?.px == 1080)
+    show(12)
+    check("switching puts the first one back", at(11) == before && at(12) != second && target?.id == 12)
+
+    // What a person at the Mac may do meanwhile
+    desk.change(12) { $0.raw.frame.origin = CGPoint(x: 10, y: 50) }; look()
+    check("a moved window is followed", target?.rect.origin == CGPoint(x: 10, y: 50) && input.view?.origin == CGPoint(x: 10, y: 50))
+    desk.change(12) { $0.raw.title = "notes.md — garden-planner" }; look()
+    check("so is its title", view()["detail"] as? String == "notes.md")
+    desk.add(RawWindow(id: 50, pid: 100, layer: 101, frame: CGRect(x: at(12).maxX - 40, y: 100, width: 220, height: 200))); look()
+    check("a menu that sticks out is in the picture", target?.rect.maxX == at(12).maxX + 180)
+    desk.remove(50); look()
+    check("and then it's the window again", target?.rect == at(12))
+    desk.change(12) { $0.state = .minimised; $0.raw.onScreen = false }; look()
+    check("a minimised one is said to be", (view()["problem"] as? String)?.contains("minimised") == true)
+    check("and nothing is typed anywhere else", input.gate?("key", nil) == false)
+    show(12)
+    check("choosing it again opens it", view()["problem"] == nil && desk.windows().first { $0.id == 12 }?.onScreen == true)
+    desk.change(12) { $0.state = .away; $0.raw.onScreen = false }; look()
+    check("so is another desktop", (view()["problem"] as? String)?.contains("another desktop") == true)
+    desk.change(12) { $0.state = .open; $0.raw.onScreen = true }; look()
+    check("back by itself, it's shown again", view()["problem"] == nil)
+
+    desk.setFront(900); Thread.sleep(forTimeInterval: 1.1)
+    check("typing brings the window forward first", input.gate?("key", nil) == true && desk.isInFront(100))
+    desk.add(RawWindow(id: 60, pid: 900, layer: 3, frame: CGRect(x: 0, y: 40, width: 300, height: 300)))
+    check("a click under another app's floating window isn't made", input.gate?("click", CGPoint(x: 100, y: 100)) == false && said().contains("covers"))
+    check("but one beside it is", input.gate?("click", CGPoint(x: 600, y: 300)) == true)
+    desk.remove(60)
+
+    show(0)
+    check("the whole screen again, and the window as it was", target == nil && input.view == nil && at(12) == second && !FileManager.default.fileExists(atPath: saved.path))
+    show(21)
+    check("Chrome works the same", target?.pid == 200 && view()["title"] as? String == "Weather in Tallinn")
+    desk.change(21) { $0.raw.frame.size = CGSize(width: 900, height: 700) }
+    show(0)
+    check("a size someone chose since is left alone", at(21).size == CGSize(width: 900, height: 700))
+
+    // When something can't be done
+    show(77); check("a window that's gone", said() == "That window was closed on your Mac." && target == nil)
+    show(14); check("a helper can't be asked for", target == nil)
+    show(90); check("nor another app", target == nil)
+    desk.change(13) { $0.state = .away }
+    show(13); check("one that stays on another desktop", said().contains("another desktop") && target == nil)
+    desk.change(11) { $0.fixed = true }
+    show(11); check("one that can't be resized is still shown", target?.rect == before && said().contains("as it is"))
+    desk.change(11) { $0.fixed = false; $0.full = true; $0.raw.frame = desk.screen }
+    show(0); show(11); check("a full screen one keeps its size", target?.rect == desk.screen && said().contains("full screen"))
+    desk.change(11) { $0.full = false; $0.raw.frame = before }
+    show(0); desk.isLocked = true
+    show(11); check("a locked Mac says so", target == nil && said().contains("locked")); desk.isLocked = false
+    desk.running = ["com.microsoft.VSCode"]
+    one.handle(["t": "windows"], from: phone); one.settle()
+    check("an app that isn't open says so", ((heard.last?["apps"] as? [[String: Any]])?.last?["note"] as? String) == "Chrome isn’t open on your Mac.")
+
+    // The phone goes away, and Promptaway stops
+    show(11); one.leave(phone); one.settle()
+    check("a short break keeps the window", at(11) != before)
+    Thread.sleep(forTimeInterval: 0.35); one.settle()
+    check("a longer one puts it back", at(11) == before && target == nil)
+    one.join(phone) { _ in }; show(11)
+    let again = made(desk); again.settle()
+    check("after a crash the old size comes back", at(11) == before && !FileManager.default.fileExists(atPath: saved.path))
+    show(0); show(11); desk.remove(11); look()
+    check("a closed window is said to be, and forgotten", !FileManager.default.fileExists(atPath: saved.path))
+    show(12); one.close()
+    check("quitting puts it back too", at(12) == second)
+    check("a window's picture has its shape", ScreenShare.pixels(.init(id: 1, pid: 1, rect: CGRect(x: 0, y: 0, width: 1271, height: 480), px: 2184, hide: [])) == (2184, 824))
+    try? FileManager.default.removeItem(at: folder)
+}
 
 print(failures == 0 ? "All \(total) checks passed" : "\(failures) of \(total) checks failed")
 exit(failures == 0 ? 0 : 1)

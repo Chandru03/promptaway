@@ -110,8 +110,11 @@ object Deck {
 
 enum class DeckMode { Keys, Trackpad, Type }
 
+/** From this width the window buttons fit beside the others. Below it they get a row of their own. */
+val WIDE_DECK = 860.dp
+
 @Composable
-fun DeckView(mode: DeckMode, onMode: (DeckMode) -> Unit, send: (Input) -> Unit, trackpad: Trackpad, keys: Keys, stats: ScreenStats,
+fun DeckView(mode: DeckMode, onMode: (DeckMode) -> Unit, windows: WindowPicker, narrow: Boolean, send: (Input) -> Unit, trackpad: Trackpad, keys: Keys, stats: ScreenStats,
              onHide: () -> Unit, onClose: () -> Unit, sound: Boolean = true, onSound: (Boolean) -> Unit = {}, modifier: Modifier = Modifier) {
     var more by remember { mutableStateOf(false) }
     // The phone's own voice typing: what you say is typed on the Mac, in any language the phone understands.
@@ -125,12 +128,17 @@ fun DeckView(mode: DeckMode, onMode: (DeckMode) -> Unit, send: (Input) -> Unit, 
         if (ask.resolveActivity(context.packageManager) != null) voice.launch(ask) else onMode(DeckMode.Type)
     }
     Column(modifier.background(Brush.verticalGradient(listOf(Deck.top, Deck.bottom))).padding(horizontal = 8.dp).padding(top = 2.dp, bottom = 8.dp)) {
-        Toolbar(mode, onMode, send, more, { more = !more }, ::speak)
+        Toolbar(mode, onMode, windows, narrow, send, more, { more = !more }, ::speak)
+        // Not while the phone's own keyboard takes half of the cover screen.
+        if (narrow && windows.apps != null && mode != DeckMode.Type) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+            SourceSwitch(windows)
+            WindowName(windows, Modifier.weight(1f))
+        }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (mode) {
                 DeckMode.Keys -> Keyboard(keys, Modifier.fillMaxSize())
                 DeckMode.Trackpad -> TrackpadView(trackpad, send, Modifier.fillMaxSize())
-                DeckMode.Type -> TypeBar(send, { onMode(DeckMode.Keys) }, Modifier.fillMaxWidth().align(Alignment.TopCenter))
+                DeckMode.Type -> TypeBar(narrow, send, { onMode(DeckMode.Keys) }, Modifier.fillMaxWidth().align(Alignment.TopCenter))
             }
             if (more) MorePanel(send, stats, { more = false }, onHide, onClose, sound, onSound, Modifier.align(Alignment.TopEnd))
         }
@@ -140,16 +148,19 @@ fun DeckView(mode: DeckMode, onMode: (DeckMode) -> Unit, send: (Input) -> Unit, 
 // Toolbar: modes on the left, the voice button in the middle, Return and app switching on the right, as on Nimvo.
 
 @Composable
-private fun Toolbar(mode: DeckMode, onMode: (DeckMode) -> Unit, send: (Input) -> Unit, more: Boolean, onMore: () -> Unit, onVoice: () -> Unit) {
+private fun Toolbar(mode: DeckMode, onMode: (DeckMode) -> Unit, windows: WindowPicker, narrow: Boolean, send: (Input) -> Unit, more: Boolean, onMore: () -> Unit, onVoice: () -> Unit) {
     Box(Modifier.fillMaxWidth().height(54.dp)) {
         Row(Modifier.align(Alignment.CenterStart), Arrangement.spacedBy(2.dp), Alignment.CenterVertically) {
             Bare(Glyph.Keyboard, "Keyboard", mode == DeckMode.Keys) { onMode(DeckMode.Keys) }
             Bare(Glyph.Trackpad, "Trackpad", mode == DeckMode.Trackpad) { onMode(DeckMode.Trackpad) }
             Bare(null, "Type with this phone’s keyboard", mode == DeckMode.Type, text = "Aa") { onMode(if (mode == DeckMode.Type) DeckMode.Keys else DeckMode.Type) }
+            if (!narrow && windows.apps != null) SourceSwitch(windows, Modifier.padding(start = 10.dp))
         }
         Lit({ Modifier.size(46.dp).clip(CircleShape) }, Deck.ink, "Speak to type", Modifier.align(Alignment.Center), onVoice) { front -> GlyphIcon(Glyph.Mic, { lerp(Deck.bottom, Deck.onLamp, front()) }, 24.dp) }
         Row(Modifier.align(Alignment.CenterEnd), Arrangement.spacedBy(2.dp), Alignment.CenterVertically) {
-            Bare(Glyph.Apps, "Switch apps") { send(Input.key(48, "cmd")) }
+            if (!narrow) WindowName(windows, Modifier.widthIn(max = 250.dp))
+            // While one window shows, the Mac brings it back before each key, so ⌘ tab would lead nowhere.
+            Bare(Glyph.Apps, if (windows.view.window == 0L) "Switch apps" else "Switch windows") { if (windows.view.window == 0L) send(Input.key(48, "cmd")) else windows.tap(windows.view.app) }
             Bare(Glyph.Return, "Return") { send(Input.key(36)) }
             Bare(Glyph.More, "More", more, onClick = onMore)
         }
@@ -440,7 +451,7 @@ private fun ScrollRail(send: (Input) -> Unit, modifier: Modifier) {
 // Typing with the phone's own keyboard: any language, suggestions and voice typing.
 
 @Composable
-private fun TypeBar(send: (Input) -> Unit, onDone: () -> Unit, modifier: Modifier) {
+private fun TypeBar(narrow: Boolean, send: (Input) -> Unit, onDone: () -> Unit, modifier: Modifier) {
     var text by remember { mutableStateOf("") }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
@@ -460,7 +471,7 @@ private fun TypeBar(send: (Input) -> Unit, onDone: () -> Unit, modifier: Modifie
             Chip("Type", "Type it on the Mac") { type(false) }
             Chip("↵", "Type it and press Return") { type(true) }
         }
-        Text("Uses this phone’s keyboard, so other languages, suggestions and voice typing work. Nothing is sent until you tap Type.",
+        Text(if (narrow) "Nothing is sent until you tap Type." else "Uses this phone’s keyboard, so other languages, suggestions and voice typing work. Nothing is sent until you tap Type.",
             Modifier.padding(horizontal = 8.dp), color = Deck.soft, fontSize = 12.sp)
         Row(Modifier.padding(horizontal = 4.dp), Arrangement.spacedBy(6.dp)) {
             Chip("delete", "Delete") { send(Input.key(51)) }

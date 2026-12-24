@@ -7,12 +7,12 @@ import IOKit.pwr_mgt
 /// the person allowed Promptaway under Privacy & Security, then Accessibility.
 ///
 /// Each message is one line of JSON with a `t`:
-/// `move` (x, y: points to move by), `to` (x, y: 0 to 1 across the main display), `down` and `up` (b: 0 left, 1 right),
+/// `move` (x, y: points to move by), `to` (x, y: 0 to 1 across the picture: the main display, or the window that's shown), `down` and `up` (b: 0 left, 1 right),
 /// `click` (b, n: 1 to 3), `scroll` (x, y: pixels), `key` (k: Mac key code, m: ["cmd", "shift", "opt", "ctrl"]),
 /// `text` (s), `media` (k: volumeUp, volumeDown, mute, brightnessUp, brightnessDown, play, next, previous).
 final class InputControl: @unchecked Sendable {
     /// Set by tests: nothing reaches the real Mac, and every message is written to standard output instead.
-    static let testing = ["1", "busy", "apps"].contains(ProcessInfo.processInfo.environment["PROMPTAWAY_SCREEN_TEST"] ?? "")
+    static let testing = ["1", "busy", "apps", "windows"].contains(ProcessInfo.processInfo.environment["PROMPTAWAY_SCREEN_TEST"] ?? "")
 
     private let source = CGEventSource(stateID: .hidSystemState)
     private let queue = DispatchQueue(label: "promptaway.input", qos: .userInteractive)
@@ -22,6 +22,26 @@ final class InputControl: @unchecked Sendable {
     private var activity: IOPMAssertionID = 0
     /// Where the pointer is in the test picture, 0 to 1.
     private(set) var testPointer = CGPoint(x: 0.5, y: 0.5)
+
+    private let lock = NSLock()
+    private var part: CGRect?
+    /// The part of the screen the phone sees, when that's one window. Taps count from its corner, and the pointer stays inside.
+    var view: CGRect? {
+        get { lock.lock(); defer { lock.unlock() }; return part }
+        set { lock.lock(); part = newValue; lock.unlock() }
+    }
+    /// Asked before each action: may it go ahead, at this place? See `OneWindow`.
+    var gate: ((String, CGPoint?) -> Bool)?
+    private var bounds: CGRect { view ?? (Self.testing ? CGRect(x: 0, y: 0, width: 1470, height: 956) : CGDisplayBounds(CGMainDisplayID())) }
+    /// Where the pointer is on the test screen, in points.
+    var testPoint: CGPoint { lock.lock(); defer { lock.unlock() }; return testAt }
+    private var testAt = CGPoint(x: 735, y: 478)
+
+    /// [x] and [y] go from 0 to 1 across [part].
+    static func place(_ x: Double, _ y: Double, in part: CGRect) -> CGPoint {
+        CGPoint(x: part.minX + min(max(x, 0), 1) * (part.width - 1), y: part.minY + min(max(y, 0), 1) * (part.height - 1))
+    }
+    static func keep(_ point: CGPoint, in part: CGRect) -> CGPoint { CGPoint(x: min(max(point.x, part.minX), part.maxX - 1), y: min(max(point.y, part.minY), part.maxY - 1)) }
 
     static var allowed: Bool { testing || AXIsProcessTrusted() }
 
@@ -49,14 +69,20 @@ final class InputControl: @unchecked Sendable {
     private func button(_ row: [String: Any]) -> CGMouseButton { (row["b"] as? Int) == 1 ? .right : .left }
 
     private func apply(_ kind: String, _ row: [String: Any]) {
-        let bounds = CGDisplayBounds(CGMainDisplayID())
+        let bounds = bounds
         let at = CGEvent(source: nil)?.location ?? CGPoint(x: bounds.midX, y: bounds.midY)
+        guard gate?(kind, at) ?? true else { held = nil; return }
+        // The pointer was left outside the window that's shown. Bring it in, and don't click where nobody aimed.
+        if view != nil, ["click", "down", "scroll"].contains(kind), !bounds.contains(at) {
+            mouse(.mouseMoved, CGPoint(x: bounds.midX, y: bounds.midY), .left)
+            if kind != "scroll" { return }
+        }
         switch kind {
         case "move":
-            let to = CGPoint(x: min(max(at.x + number(row, "x"), bounds.minX), bounds.maxX - 1), y: min(max(at.y + number(row, "y"), bounds.minY), bounds.maxY - 1))
+            let to = Self.keep(CGPoint(x: at.x + number(row, "x"), y: at.y + number(row, "y")), in: bounds)
             mouse(held == .right ? .rightMouseDragged : held == .left ? .leftMouseDragged : .mouseMoved, to, held ?? .left)
         case "to":
-            let to = CGPoint(x: bounds.minX + min(max(number(row, "x"), 0), 1) * (bounds.width - 1), y: bounds.minY + min(max(number(row, "y"), 0), 1) * (bounds.height - 1))
+            let to = Self.place(number(row, "x"), number(row, "y"), in: bounds)
             mouse(held == .right ? .rightMouseDragged : held == .left ? .leftMouseDragged : .mouseMoved, to, held ?? .left)
         case "down":
             let b = button(row); held = b
@@ -186,6 +212,12 @@ final class InputControl: @unchecked Sendable {
     }()
 
     private func test(_ kind: String, _ row: [String: Any], _ line: Data) {
+        let bounds = bounds, at = testPoint
+        guard gate?(kind, at) ?? true else { return FileHandle.standardOutput.write(Data("refused ".utf8) + line + Data("\n".utf8)) }
+        if kind == "move" || kind == "to" {
+            let to = kind == "to" ? Self.place(number(row, "x"), number(row, "y"), in: bounds) : Self.keep(CGPoint(x: at.x + number(row, "x"), y: at.y + number(row, "y")), in: bounds)
+            lock.lock(); testAt = to; lock.unlock()
+        }
         switch kind {
         case "move": testPointer = CGPoint(x: min(max(testPointer.x + number(row, "x") / 1470, 0), 1), y: min(max(testPointer.y + number(row, "y") / 956, 0), 1))
         case "to": testPointer = CGPoint(x: number(row, "x"), y: number(row, "y"))

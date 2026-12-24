@@ -36,6 +36,7 @@ class MacApi(private val host: String, private val port: Int, private val token:
 
     /** [timeout] is for answers that take long, such as plan usage, which asks Claude. */
     suspend fun get(path: String, timeout: Int = 20_000) = call(path, null, timeout)
+    suspend fun recap(session: String) = get("/api/sessions/$session/recap")
     suspend fun post(path: String, body: JSONObject) = call(path, body)
 
     private suspend fun call(path: String, body: JSONObject?, timeout: Int = 20_000): Reply = withContext(Dispatchers.IO) {

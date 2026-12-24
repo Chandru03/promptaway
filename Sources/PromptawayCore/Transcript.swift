@@ -80,12 +80,13 @@ public enum Transcript {
     private static func encoded(_ cwd: String) -> String { String(cwd.map { $0.isASCII && ($0.isLetter || $0.isNumber) ? $0 : "-" }) }
 
     /// Reads backwards from the end. Conversation files can exceed a gigabyte, so never read one whole.
-    public static func tail(_ url: URL, limit: Int = 80, maxBytes: Int = 24 << 20) -> [TranscriptItem] {
+    /// With `until`, it stops once it has read back to an item that matches.
+    public static func tail(_ url: URL, limit: Int = 80, maxBytes: Int = 24 << 20, until: (TranscriptItem) -> Bool = { _ in false }) -> [TranscriptItem] {
         guard let file = try? FileHandle(forReadingFrom: url) else { return [] }
         defer { try? file.close() }
         guard let size = try? file.seekToEnd() else { return [] }
-        var position = size, carry = Data(), groups: [[TranscriptItem]] = [], count = 0, read = 0
-        while position > 0, count < limit, read < maxBytes {
+        var position = size, carry = Data(), groups: [[TranscriptItem]] = [], count = 0, read = 0, found = false
+        while position > 0, count < limit, read < maxBytes, !found {
             let step = min(UInt64(1 << 19), position)
             position -= step
             read += Int(step)
@@ -102,6 +103,7 @@ public enum Transcript {
                 let items = body.split(separator: 10).flatMap { parse($0) }
                 groups.append(items)
                 count += items.count
+                found = items.contains(where: until)
             }
         }
         return Array(groups.reversed().joined().suffix(limit))
@@ -154,7 +156,8 @@ public enum Transcript {
             case "tool_use":
                 let name = block["name"] as? String ?? "Tool"
                 return TranscriptItem(id: id, kind: "tool", text: ToolText.summary(name, block["input"] as? [String: Any] ?? [:]).clipped(400),
-                                      tool: ToolText.title(name), toolId: block["id"] as? String, time: time)
+                                      tool: ToolText.title(name), toolId: block["id"] as? String, time: time,
+                                      command: name == "Bash" ? (block["input"] as? [String: Any])?["command"] as? String : nil)
             case "tool_result":
                 var text = block["content"] as? String ?? ""
                 if let parts = block["content"] as? [[String: Any]] {

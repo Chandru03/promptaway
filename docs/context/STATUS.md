@@ -15,6 +15,8 @@ Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. 
 - **Moving a session to the phone** when it can't be joined, from VS Code or a terminal, at once or when its turn ends. Same conversation, no reload. Sending a message in the same VS Code tab takes it back, connected. Tested with the real extension in a separate profile and with a real terminal session.
 - **Prompts while Claude works:** queued, listed, removable, or sent now. Running commands can move to the background. Tested on the server and the phone page. On Android and iPhone the buttons are only built, checked as images (iPhone) and unit-tested.
 - **Notifications on Android** when an agent asks a question or needs permission, also with the phone locked. One: "This agent is waiting for your answer". Several: "3 questions are waiting". Tapping opens the question. Tested on the emulator with a PIN and in Doze, not yet on the Fold.
+- **"Tell me when it's done" on Android**: a bell in each session. The notification says how long it took, how many files changed and how the tests went, and opens a recap card with the files and Claude's question. The Mac's side was tested live with a stand-in editor, the phone's on an Android 17 foldable emulator with a pretend Mac. Not yet on the Fold.
+- **Running agents as a live notification on the Fold**, with little animated bots in the status bar chip, the card and the lock screen's Now Bar. Seen on the Fold (cover screen) with made-up sessions: one, three and six at work, one waiting, all done, an error. Nothing overlaps, and the Now Bar shows no names. **Gemini's logo and glow are still there**, until the phone's developer switch for all apps is on.
 - Phone page and Android app: pair, read, prompt, approve, stop. Prompts written while the Mac is unreachable are sent once when it returns.
 - Android on an emulator shaped like the Z Fold 8: two panes unfolded, one folded, a half-written prompt survives folding, and the session list can be hidden
 - The Android app on Chandru's Z Fold 8: paired over Tailscale, and the session list shows on the inner screen
@@ -33,11 +35,18 @@ Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. 
 - **Mac health** (Mac and iPhone): processor, memory, temperature, the highest of each, and the programs that use the most. During a trip the phone is told when one stays high.
 - The deck was redesigned after Nimvo's photos: a keyboard plate, capital letters, bare function icons, a voice button, and a smaller keyboard on the cover screen.
 
+## Built, not installed anywhere yet
+- **One window instead of the whole screen** (Mac and Android): VS Code or Chrome, with a list when there are several windows. Tested on the emulator with made-up windows only.
+- **New bots in the live notification**: one scene for each number of agents and each situation. Seen in frames that copy One UI's sizes.
+
 ## Not tested yet
 - **Away mode for longer:** a notification arriving while the lid is closed (the bug the approval fixes), more than a minute with the lid closed on battery, whether Low Power Mode really switched on, and the phone's notifications, above all with the phone locked
 - **The screen of a closed Mac with the lid really closed:** whether macOS lights the software display then, shows the lock screen on it, and takes the password
 - Android's line about the battery and lid. It has tests, but wasn't built, because Hariharan's Mac has no Java.
 - **On a real iPhone:** seeing and controlling the real Mac and hearing its sound, Face ID and saving the password, voice typing, zooming, and haptics. Hariharan's Mac still has to allow Screen & System Audio Recording and Accessibility.
+- One-window mode with real VS Code and Chrome windows: the list, resizing and putting back, menus, taps, other desktops, full screen, external displays
+- The new bots on the Fold: Now Bar, chip, card, locked panel, inner screen and light theme. Whether Gemini's look is gone from the Now Bar with "Live notifications for all apps" on.
+- The bell and the recap on the Fold. For the live notification: the final version with real sessions, the notification panel on a locked phone (names must not show), the change between locked and unlocked, the inner screen, the always-on display, the battery it uses, and the phone without Gemini's flag
 - Unlocking a real locked Mac
 - Controlling the real Mac from the Fold
 - **iPhone notifications** with the phone locked, how long iOS lets the app stay connected, the banner and sound themselves (Sleep Focus was on during the test), and tapping one
@@ -72,6 +81,8 @@ Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. 
 
 ## Next
 Chandru asked on 2026-12-24 for the Mac's screen to be as quick as possible (60 to 120 fps). Next for it: zoom that asks the Mac for a sharper part of the screen, and a direct connection when Tailscale has to use a relay.
+
+The iPhone app doesn't have the bell, the recap or the live notification. Chandru asked not to change the iPhone app in that session. `docs/API.md` describes what it needs.
 
 Then:
 0. A longer trip in away mode, with a notification arriving while the lid is closed, then read the logs (see FINDINGS, macOS).

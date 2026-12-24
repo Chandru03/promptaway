@@ -80,7 +80,8 @@ import kotlinx.coroutines.launch
  * and the deck the lower half, like a small laptop. The connection lives exactly as long as the picture is on screen.
  */
 @Composable
-fun MacScreen(model: AppModel, fold: androidx.window.layout.FoldingFeature?, onClose: () -> Unit) {
+fun MacScreen(model: AppModel, fold: androidx.window.layout.FoldingFeature?, close: () -> Unit) {
+    val onClose = { close(); model.windows.forget() }
     BackHandler(onBack = onClose)
     val view = LocalView.current
     val density = LocalDensity.current
@@ -96,6 +97,7 @@ fun MacScreen(model: AppModel, fold: androidx.window.layout.FoldingFeature?, onC
     val send: (Input) -> Unit = { link?.send(it) }
     val trackpad = remember { Trackpad(density.density) { link?.send(it) } }
     val keys = remember { Keys { link?.send(it) } }
+    val windows = model.windows.also { it.send = send }
 
     // Every pixel for the Mac: the phone's own bars come back with a swipe from the edge.
     DisposableEffect(Unit) {
@@ -123,14 +125,17 @@ fun MacScreen(model: AppModel, fold: androidx.window.layout.FoldingFeature?, onC
             val made = model.screenLink() ?: return@LaunchedEffect run { problem = "This phone isn’t paired." }
             problem = null
             made.sound = sound
+            windows.connecting()
             link = made
-            val ended = made.run(target, { w, h -> shape = w.toFloat() / h }, { stats = it }, { notice = it })
+            val ended = made.run(target, { w, h -> shape = w.toFloat() / h }, { stats = it }) { row -> if (windows.apps == null && !row.has("apps")) notice = row.optString("notice").ifEmpty { null } else windows.heard(row) }
             link = null
             problem = ended
             if (ended == null || !ended.startsWith("The connection")) break
             delay(1_500)
         }
     }
+
+    LaunchedEffect(windows.note) { if (windows.note != null) { delay(8_000); windows.note = null } }
 
     var top by remember { mutableFloatStateOf(0f) }
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).onGloballyPositioned { top = it.positionInWindow().y }) {
@@ -143,15 +148,23 @@ fun MacScreen(model: AppModel, fold: androidx.window.layout.FoldingFeature?, onC
             hinge != null -> with(density) { (maxHeight.toPx() - (hinge.bottom - top)).coerceIn(0f, maxHeight.toPx()).toDp() }
             else -> maxHeight * 0.5f
         }
+        // The room a window should fill. It stays the same while typing with the phone's keyboard, so the Mac's window doesn't jump around.
+        val room = with(density) {
+            val controls = if (!deckShown) 0f else if (hinge != null) (maxHeight.toPx() - (hinge.bottom - top)).coerceIn(0f, maxHeight.toPx()) else maxHeight.toPx() * 0.5f
+            PictureArea(maxWidth.value.toInt(), (maxHeight.toPx() - controls).toDp().value.toInt(), maxWidth.toPx().toInt())
+        }
+        LaunchedEffect(room) { if (windows.view.window != 0L) delay(400); windows.resized(room) }
+        val narrow = maxWidth < WIDE_DECK
         Column(Modifier.fillMaxSize().imePadding()) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                Picture(Modifier.fillMaxSize(), shape, deckShown, trackpad, send, { surface = it }, problem, notice, { notice = null })
+                Picture(Modifier.fillMaxSize(), shape, windows.view.window, deckShown, trackpad, send, { surface = it }, problem, notice ?: windows.note, { notice = null; windows.note = null })
+                if (problem == null) WindowStatus(windows)
                 androidx.compose.animation.AnimatedVisibility(model.mac?.locked == true, Modifier.align(Alignment.BottomCenter), enter = slideInVertically(bouncy()) { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
                     LockCard(model)
                 }
             }
             AnimatedVisibility(deckShown, enter = slideInVertically(bouncy()) { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
-                DeckView(mode, { mode = it }, send, trackpad, keys, stats, { deckShown = false }, onClose, sound, { sound = it; model.macSound = it; link?.sound = it },
+                DeckView(mode, { mode = it }, windows, narrow, send, trackpad, keys, stats, { deckShown = false }, onClose, sound, { sound = it; model.macSound = it; link?.sound = it },
                     Modifier.fillMaxWidth().height(deckHeight).windowInsetsPadding(WindowInsets.safeDrawing.only(androidx.compose.foundation.layout.WindowInsetsSides.Horizontal + androidx.compose.foundation.layout.WindowInsetsSides.Bottom)))
             }
         }
@@ -161,6 +174,7 @@ fun MacScreen(model: AppModel, fold: androidx.window.layout.FoldingFeature?, onC
             GlyphIcon(Glyph.Show, Deck.ink, 18.dp)
             Text("Controls", color = Deck.ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
         }
+        WindowList(windows)
     }
 }
 
@@ -169,13 +183,14 @@ fun MacScreen(model: AppModel, fold: androidx.window.layout.FoldingFeature?, onC
  * and two fingers zoom and move the picture. With the deck hidden, the whole picture is a trackpad.
  */
 @Composable
-private fun Picture(modifier: Modifier, shape: Float, deckShown: Boolean, trackpad: Trackpad, send: (Input) -> Unit, onSurface: (Surface?) -> Unit,
+private fun Picture(modifier: Modifier, shape: Float, shown: Long, deckShown: Boolean, trackpad: Trackpad, send: (Input) -> Unit, onSurface: (Surface?) -> Unit,
                     problem: String?, notice: String?, onNoticeSeen: () -> Unit) {
     val view = LocalView.current
     val density = LocalDensity.current.density
     val scope = rememberCoroutineScope()
     var zoom by remember { mutableFloatStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
+    LaunchedEffect(shown) { zoom = 1f; pan = Offset.Zero }
     BoxWithConstraints(modifier.clipToBounds(), Alignment.Center) {
         val box = with(LocalDensity.current) { Offset(maxWidth.toPx(), maxHeight.toPx()) }
         // Where the Mac's screen sits inside this box, before zooming.
@@ -316,8 +331,8 @@ private fun LockCard(model: AppModel) {
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password, autoCorrectEnabled = false))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    LockButton("Not now", false) { setting = false; password = "" }
-                    LockButton("Save with fingerprint", true, password.isNotEmpty()) {
+                    DeckButton("Not now", false) { setting = false; password = "" }
+                    DeckButton("Save with fingerprint", true, password.isNotEmpty()) {
                         if (activity != null) scope.launch {
                             message = model.savePassword(activity, password)
                             if (message == null) { password = ""; setting = false; unlock() }
@@ -325,8 +340,8 @@ private fun LockCard(model: AppModel) {
                     }
                 }
             }
-            model.passwordSaved -> LockButton(if (busy) "Unlocking" else "Unlock with fingerprint", true, !busy, Modifier.fillMaxWidth()) { unlock() }
-            else -> LockButton("Set up unlocking from this phone", true, modifier = Modifier.fillMaxWidth()) { setting = true }
+            model.passwordSaved -> DeckButton(if (busy) "Unlocking" else "Unlock with fingerprint", true, !busy, Modifier.fillMaxWidth()) { unlock() }
+            else -> DeckButton("Set up unlocking from this phone", true, modifier = Modifier.fillMaxWidth()) { setting = true }
         }
         message?.let { Text(it, color = Deck.lamp, fontSize = 14.sp) }
         if (!setting) Text("After a restart, someone has to sign in at the Mac once.", color = Deck.soft.copy(alpha = 0.7f), fontSize = 12.sp)
@@ -334,7 +349,7 @@ private fun LockCard(model: AppModel) {
 }
 
 @Composable
-private fun LockButton(text: String, main: Boolean, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) =
+fun DeckButton(text: String, main: Boolean, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) =
     Box(modifier.height(48.dp).clip(RoundedCornerShape(24.dp)).background(if (main) Deck.lamp.copy(alpha = if (enabled) 1f else 0.4f) else Deck.key)
         .semantics { contentDescription = text }
         .pointerInput(enabled, onClick) { awaitEachGesture { awaitFirstDown(); if (enabled && waitForUpOrCancellation() != null) onClick() } }

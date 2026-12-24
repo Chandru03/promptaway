@@ -33,9 +33,11 @@ Code changes follow the person's normal instructions. Prefer a branch and a pull
 - Model, effort, mode and agents: `python3 scripts/settings.py`. It can run beside the sharing test.
 - Waiting prompts, and moving a session to the phone: `python3 scripts/queue_and_move.py`
 - A closed Mac's screen: `.build/debug/PromptawayChecks display` and `… closed`. The Mac's screen flickers, so say so first. They never lock it.
+- When work is done, and the recap: `python3 scripts/recap.py`. It can run beside the others.
 - Phone page: `python3 scripts/phone_ui.py`
 - Android: `cd android && ./gradlew :app:testDebugUnitTest :app:assembleRelease` with JDK 17. The debug build installs beside the real app as "Promptaway test".
 - iPhone: `./scripts/install-ios.sh [Debug|Release]` builds and installs on the connected iPhone. Needs Xcode. `./scripts/ios_checks.sh` checks its logic and networking on the Mac in seconds. `./scripts/ios_screens.sh` draws its screens to `dist/ios-screens`. Neither needs a phone or simulator. `./scripts/ios_live.sh <device id>` shows a made-up Mac screen on a real iPhone, so ask first.
+- Bots of the Android live notification: `python3 scripts/make-bots.py` (needs Pillow and img2webp)
 - Mac screens as images: `./scripts/snapshots.sh`
 - Restart the installed copy after a build, if "Comes back by itself" is on: `launchctl kickstart -k gui/$(id -u)/com.promptaway.mac.agent`
 

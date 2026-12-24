@@ -30,6 +30,7 @@ final class ClaudeStream {
     private(set) var isWorking = false
     private(set) var lastActive = Date()
     var stopping = false
+    private(set) var ending = "done"        // how the last turn ended: done, failed or stopped
     private(set) var setup = Setup()
     private(set) var agents: [AgentRun] = []
     private(set) var account: [String: Any] = [:]
@@ -196,6 +197,7 @@ final class ClaudeStream {
             if row["is_error"] as? Bool == true, !stopping {
                 onEvent(.failed((row["result"] as? String ?? "Claude stopped before finishing. Send your prompt again.").clipped(400)))
             }
+            ending = stopping ? "stopped" : row["is_error"] as? Bool == true ? "failed" : "done"
             stopping = false
             if AgentRun.settle(&agents) { onEvent(.agents) }
             foreground = []
