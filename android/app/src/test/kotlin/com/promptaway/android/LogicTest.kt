@@ -167,6 +167,8 @@ class LogicTest {
         assertFalse("the locked screen names no session", all.hidden.contains("Title"))
         val busy = live(runs("a", "working"), runs("b", "idle"))!!
         assertEquals("Working: Title of a\nFinished: Title of b", busy.text)
+        assertEquals("Working: Title of a\nEnded: Title of b (error)", live(runs("a", "working"), runs("b", "idle", ""","outcome":"failed""""))!!.text)
+        assertEquals("An agent stopped with an error", live(runs("a", "idle", ""","outcome":"failed""""))!!.hidden)
         assertEquals("Title of a (error), Title of b", live(runs("b", "idle", ""","outcome":"done""""), runs("a", "idle", ""","outcome":"failed""""))!!.text)
         assertEquals("1 working, 1 finished", busy.title); assertEquals("1 working", busy.chip); assertNull(busy.session)
         assertEquals("Both agents have finished", live(runs("a", "idle"), runs("b", "idle"))!!.title)

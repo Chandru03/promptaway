@@ -88,7 +88,7 @@ data class Live(val title: String, val text: String?, val chip: String?, val sin
                 val helpers = when { first != Part.Working || one.agents == 0 -> ""; one.agents == 1 -> " with 1 agent"; else -> " with ${one.agents} agents" }
                 // Without a chip text, the status bar shows the running time.
                 return Live(one.title, first.label + helpers, first.label.takeIf { first != Part.Working || since == null }?.let { if (first == Part.Failed) "Error" else it },
-                    since, one.id, "An agent " + if (first == Part.NeedsYou) "needs you" else if (first == Part.Working) "is working" else "is done", parts, if (first == Part.Working) one.agents else 0)
+                    since, one.id, "An agent " + if (first == Part.NeedsYou) "needs you" else if (first == Part.Working) "is working" else if (first == Part.Failed) "stopped with an error" else "is done", parts, if (first == Part.Working) one.agents else 0)
             }
             val waiting = count(Part.NeedsYou); val working = count(Part.Working); val failed = count(Part.Failed)
             val title = when {
@@ -106,7 +106,7 @@ data class Live(val title: String, val text: String?, val chip: String?, val sin
             val (active, over) = groups.entries.partition { it.key == Part.NeedsYou || it.key == Part.Working }
             val finished = over.flatMap { (part, those) -> those.map { it.title + when (part) { Part.Failed -> " (error)"; Part.Stopped -> " (stopped)"; else -> "" } } }
             val lines = active.map { (part, those) -> (if (groups.size == 1) "" else "${part.label}: ") + those.joinToString(", ") { it.title } } +
-                listOfNotNull(finished.takeIf { it.isNotEmpty() }?.joinToString(", ", if (active.isEmpty()) "" else "Finished: "))
+                listOfNotNull(finished.takeIf { it.isNotEmpty() }?.joinToString(", ", if (active.isEmpty()) "" else if (over.all { it.key == Part.Done }) "Finished: " else "Ended: "))
             return Live(title, lines.take(2).joinToString("\n"),
                 if (waiting > 1) "$waiting need you" else if (waiting > 0) "Needs you" else if (working > 0) "$working working" else if (failed == 1) "1 error" else if (failed > 0) "$failed errors" else "Done", since, groups[Part.NeedsYou]?.singleOrNull()?.id, title, parts)
         }
