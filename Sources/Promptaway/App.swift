@@ -60,7 +60,13 @@ enum MenuIcon {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    let model = AppModel(hub: Hub(webFolder: (Bundle.main.resourceURL ?? URL(fileURLWithPath: ".")).appendingPathComponent("web")))
+    /// The phone page, and the font it shares with this app.
+    nonisolated static let webFolder: URL = {
+        let packed = (Bundle.main.resourceURL ?? URL(fileURLWithPath: ".")).appendingPathComponent("web")
+        // Debug builds run straight from the repository.
+        return FileManager.default.fileExists(atPath: packed.path) ? packed : URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("web")
+    }()
+    let model = AppModel(hub: Hub(webFolder: AppDelegate.webFolder))
     private var started = false
 
     func applicationWillFinishLaunching(_ notification: Notification) {

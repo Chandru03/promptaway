@@ -16,7 +16,8 @@ struct Request {
 
     enum Parsed { case incomplete, invalid, request(Request, consumed: Int) }
 
-    static func parse(_ data: Data) -> Parsed {
+    /// `limit` decides from the request, still without its body, how large that may be.
+    static func parse(_ data: Data, limit: (Request) -> Int = { _ in 1 << 20 }) -> Parsed {
         guard let split = data.range(of: Data("\r\n\r\n".utf8)) else { return data.count > 32_768 ? .invalid : .incomplete }
         let start = data.startIndex
         guard split.lowerBound - start <= 32_768 else { return .invalid }
@@ -29,15 +30,17 @@ struct Request {
             headers[line[..<colon].lowercased()] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
         }
         guard headers["transfer-encoding"] == nil else { return .invalid }
+        let query = Dictionary((url.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { $1 })
+        var request = Request(method: String(first[0]), path: url.path, query: query, headers: headers, body: Data())
         var length = 0
         if let text = headers["content-length"] {
-            guard let value = Int(text), value >= 0, value <= 1 << 20 else { return .invalid }
+            guard let value = Int(text), value >= 0, value <= 1 << 20 || value <= limit(request) else { return .invalid }
             length = value
         }
         let end = split.upperBound + length
         guard data.endIndex >= end else { return .incomplete }
-        let query = Dictionary((url.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { $1 })
-        return .request(Request(method: String(first[0]), path: url.path, query: query, headers: headers, body: Data(data[split.upperBound..<end])), consumed: end - start)
+        request.body = Data(data[split.upperBound..<end])
+        return .request(request, consumed: end - start)
     }
 }
 
@@ -45,6 +48,7 @@ struct Request {
 final class HTTPServer {
     let port: UInt16
     var onState: ((String?) -> Void)?
+    var limit: (Request) -> Int = { _ in 1 << 20 }
     private(set) var isReady = false
     private let queue: DispatchQueue
     private let admit: (String, String) -> Bool
@@ -99,6 +103,7 @@ final class HTTPServer {
         let key = ObjectIdentifier(connection)
         connections[key] = connection
         connection.onClose = { [weak self] in self?.connections[key] = nil }
+        connection.limit = { [weak self] in self?.limit($0) ?? 0 }
         connection.onRequest = { [weak self, unowned connection] in self?.handler($0, connection) }
         raw.stateUpdateHandler = { [weak self, weak connection] state in
             guard let self, let connection else { return }
@@ -106,6 +111,7 @@ final class HTTPServer {
             case .ready:
                 guard case .hostPort(let local, _)? = raw.currentPath?.localEndpoint, case .hostPort(let remote, _)? = raw.currentPath?.remoteEndpoint,
                       self.admit("\(local)", "\(remote)") else { connection.close(); return }
+                connection.local = "\(local)"; connection.remote = "\(remote)"
                 connection.receive()
             case .failed, .cancelled: connection.close()
             default: break
@@ -118,6 +124,12 @@ final class HTTPServer {
 final class HTTPConnection {
     var onClose: (() -> Void)?
     var onRequest: ((Request) -> Void)?
+    var limit: (Request) -> Int = { _ in 0 }
+    private var allowed: Int?           // for the request that's arriving, so it's worked out once
+    /// The two ends of the connection, as "address:port".
+    var local = "", remote = ""
+    /// What the other side sends while a binary stream is open.
+    var onInput: ((Data) -> Void)?
     private var streamClosed: (() -> Void)?
     private let raw: NWConnection, queue: DispatchQueue
     private var buffer = Data(), closed = false, streaming = false, busy = false, waitingSends = 0
@@ -140,19 +152,23 @@ final class HTTPConnection {
     func receive() {
         raw.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, finished, error in
             guard let self, !self.closed else { return }
-            if let data, !self.streaming { self.buffer.append(data); self.process() }
+            if let data { if self.streaming { self.onInput?(data) } else { self.buffer.append(data); self.process() } }
             if finished || error != nil { self.close() } else { self.receive() }
         }
     }
 
     private func process() {
         guard !busy, !streaming, !closed else { return }
-        switch Request.parse(buffer) {
-        case .incomplete: break
+        let parsed = Request.parse(buffer, limit: { [self] in
+            if allowed == nil { allowed = limit($0) }
+            return allowed!
+        })
+        switch parsed {
+        case .incomplete: if allowed != nil { arm(after: 60) { [weak self] in self?.close() } }      // a large file takes its time, as long as it moves
         case .invalid: respond(400, json: ["error": "Bad request"], keepAlive: false)
         case .request(let request, let consumed):
             buffer = Data(buffer.dropFirst(consumed))
-            busy = true
+            busy = true; allowed = nil
             arm(after: 60) { [weak self] in self?.close() }
             onRequest?(request)
         }
@@ -179,19 +195,33 @@ final class HTTPConnection {
 
     private func head(_ status: Int, _ headers: [String: String]) -> Data {
         var all = ["Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
-                   "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"]
+                   "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"]
         all.merge(headers) { $1 }
         return Data(("HTTP/1.1 \(status) \(HTTPURLResponse.localizedString(forStatusCode: status))\r\n" + all.map { "\($0): \($1)\r\n" }.joined() + "\r\n").utf8)
     }
 
     /// Server-sent events. A regular ping lets both sides notice a dead connection quickly.
-    func startStream(onClosed: @escaping () -> Void) {
+    func startStream(ping: Double = 15, onClosed: @escaping () -> Void) {
         guard !closed else { return onClosed() }
         streaming = true
         streamClosed = onClosed
         push(head(200, ["Content-Type": "text/event-stream", "Connection": "keep-alive"]))
-        arm(after: 15, repeating: true) { [weak self] in self?.push(Data("data: {\"type\":\"ping\"}\n\n".utf8)) }
+        arm(after: ping, repeating: true) { [weak self] in self?.push(Data("data: {\"type\":\"ping\"}\n\n".utf8)) }
     }
+
+    /// Raw binary frames, for the screen. No pings: frames come often, and TCP keepalive notices a dead link.
+    func startBinary(onClosed: @escaping () -> Void) {
+        guard !closed else { return onClosed() }
+        streaming = true
+        streamClosed = onClosed
+        timer?.cancel(); timer = nil
+        push(head(200, ["Content-Type": "application/octet-stream", "Connection": "keep-alive"]))
+    }
+
+    /// Sends not yet handed to the network. A slow link shows up here first.
+    var backlog: Int { waitingSends }
+    var isClosed: Bool { closed }
+    func sendBinary(_ data: Data) { push(data) }
 
     func sendEvent(_ json: Data) { push(Data("data: ".utf8) + json + Data("\n\n".utf8)) }
 
@@ -213,7 +243,7 @@ final class HTTPConnection {
         raw.stateUpdateHandler = nil
         raw.cancel()
         streamClosed?(); streamClosed = nil
-        onRequest = nil
+        onRequest = nil; onInput = nil
         let callback = onClose; onClose = nil
         callback?()
     }

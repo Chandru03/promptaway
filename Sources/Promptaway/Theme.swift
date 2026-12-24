@@ -32,11 +32,23 @@ extension NSColor {
 extension Color { init(hex: Int) { self.init(nsColor: NSColor(hex: hex)) } }
 
 extension Font {
-    static let display = Font.system(size: 30, weight: .bold).width(.expanded)
-    static let heading = Font.system(size: 15, weight: .semibold).width(.expanded)
-    static let label = Font.system(size: 13, weight: .semibold)
-    static let text = Font.system(size: 13)
-    static let small = Font.system(size: 12)
+    static let display = sans(32, 700)
+    static let heading = sans(16, 600)
+    static let label = sans(13, 600)
+    static let text = sans(13, 400)
+    static let small = sans(12, 400)
+
+    /// Google Sans, from the same file the phone page uses. Falls back to the system font if it's missing.
+    private static func sans(_ size: CGFloat, _ weight: Int) -> Font {
+        guard let sansFile else { return .system(size: size, weight: weight >= 700 ? .bold : weight >= 600 ? .semibold : .regular) }
+        let axis = 0x77676874      // "wght"
+        let chosen = CTFontDescriptorCreateCopyWithAttributes(sansFile, [kCTFontVariationAttribute: [axis: weight]] as CFDictionary)
+        return Font(CTFontCreateWithFontDescriptor(chosen, size, nil))
+    }
+    private static let sansFile: CTFontDescriptor? = {
+        let file = AppDelegate.webFolder.appendingPathComponent("google-sans.ttf")
+        return (CTFontManagerCreateFontDescriptorsFromURL(file as CFURL) as? [CTFontDescriptor])?.first
+    }()
 }
 
 /// Material 3 Expressive buttons: corners tighten while pressed, then spring back.

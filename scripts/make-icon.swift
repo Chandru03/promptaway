@@ -2,8 +2,8 @@
 import AppKit
 let out = URL(fileURLWithPath: CommandLine.arguments[1])
 func color(_ hex: Int) -> NSColor { NSColor(srgbRed: CGFloat(hex >> 16 & 255) / 255, green: CGFloat(hex >> 8 & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: 1) }
-func png(_ pixels: Int, inset: CGFloat, to file: String) {
-    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+func png(_ pixels: Int, inset: CGFloat, alpha: Bool = true, to file: String) {
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels, bitsPerSample: 8, samplesPerPixel: alpha ? 4 : 3, hasAlpha: alpha, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 32)!
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
     let size = CGFloat(pixels), box = NSRect(x: 0, y: 0, width: size, height: size).insetBy(dx: size * inset, dy: size * inset)
@@ -25,3 +25,4 @@ for base in [16, 32, 128, 256, 512] {
     png(base * 2, inset: 0.098, to: "AppIcon.iconset/icon_\(base)x\(base)@2x.png")
 }
 png(512, inset: 0, to: "web-icon.png")
+png(1024, inset: 0, alpha: false, to: "ios-icon.png")     // the App Store refuses icons with transparency

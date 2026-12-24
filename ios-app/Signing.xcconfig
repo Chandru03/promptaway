@@ -1,0 +1,6 @@
+// An app id can belong to one Apple team only, so each developer's builds get their own.
+// Use plain com.promptaway.ios once there's a paid team for releases.
+PRODUCT_BUNDLE_IDENTIFIER = com.promptaway.ios.$(DEVELOPMENT_TEAM)
+CODE_SIGN_STYLE = Automatic
+// To build from Xcode, put DEVELOPMENT_TEAM = <your team id> in ios-app/Local.xcconfig. Git ignores it. scripts/install-ios.sh finds it by itself.
+#include? "Local.xcconfig"

@@ -98,7 +98,8 @@ try:
 
     # Continue in a copy, with an approval
     first = receipt()
-    status, body = api("POST", f"/api/sessions/{original.id}/prompt", {"id": first, "text": "What word did I ask you to remember? Then use Bash to run exactly: touch allowed.txt"})
+    check("a copy is never made without asking", api("POST", f"/api/sessions/{original.id}/prompt", {"id": receipt(), "text": "hi"})[0] == 409)
+    status, body = api("POST", f"/api/sessions/{original.id}/prompt", {"id": first, "copy": True, "text": "What word did I ask you to remember? Then use Bash to run exactly: touch allowed.txt"})
     copy = body.get("session")
     check("prompt continues in a copy", status == 200 and copy and copy != original.id, body)
     threading.Thread(target=listen, args=(copy,), daemon=True).start()
@@ -152,7 +153,10 @@ try:
     check("copy continues after a restart", body.get("session") == copy and bool(wait(lambda: find(copy)["status"] == "idle" and texts(copy).upper().rstrip(". *").endswith("MANGO"))), body)
 finally:
     server.terminate()
-    if original: original.p.stdin.close(); original.p.wait(10)
+    if original:
+        original.p.stdin.close()
+        try: original.p.wait(10)
+        except subprocess.TimeoutExpired: original.p.kill()       # it has nothing left to do, but newer versions don't always close by themselves
     shutil.rmtree(work, ignore_errors=True)
 print("All integration checks passed" if not failed else f"{len(failed)} failed: {failed}")
 sys.exit(bool(failed))

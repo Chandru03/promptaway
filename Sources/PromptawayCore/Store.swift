@@ -4,6 +4,7 @@ import Foundation
 public struct ManagedSession: Codable, Equatable {
     public var id: String, cwd: String, title: String
     public var createdAt: Double, updatedAt: Double
+    public var reopened: Bool?      // started on the Mac and continued by us after it was closed
 }
 
 /// Small state file, readable only by this user. Phone tokens are stored as hashes.
@@ -15,9 +16,16 @@ public final class Store {
         var receiptOrder: [String] = []
         var available = true
         var allowLocalNetwork = false
+        var away: AwayMode.Saved?                // a trip that has begun and not ended
+        var joinsHotspot: Bool?                  // away mode also joins the iPhone's hotspot, unless this is false
+        var picks: [String: Setup.Picks]?        // session id -> model, effort and mode, so it opens again the way it was
+        var queues: [String: [QueuedPrompt]]?    // by session
+        var moving: [String]?                    // sessions to take over when their turn ends
+        var running: [String: String]?           // our own Claude processes and their sessions, in case we restart
     }
 
     var state = State()
+    let folder: URL
     private let file: URL
 
     public static var defaultFolder: URL {
@@ -27,6 +35,7 @@ public final class Store {
 
     public init(folder: URL = Store.defaultFolder) {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        self.folder = folder
         file = folder.appendingPathComponent("state.json")
         guard let data = try? Data(contentsOf: file) else { return }
         if let saved = try? JSONDecoder().decode(State.self, from: data) { state = saved }

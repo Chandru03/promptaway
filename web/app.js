@@ -41,7 +41,7 @@ const outbox = {
         if (result.error) { this.save(this.all().map((e) => (e.id === entry.id ? { ...e, failed: result.error } : e))); render(); continue; }
         this.remove(entry.id);
         if (entry.session !== result.session) {
-          // The prompt went to a copy or a new session. Point later prompts and the open screen at it.
+          // A new session has its id now. Point later prompts and the open screen at it.
           this.save(this.all().map((e) => (e.session === entry.session && entry.session ? { ...e, session: result.session } : e)));
           if (current === (entry.session || 'new')) open(result.session, true);
         }
@@ -123,7 +123,7 @@ function banner() {
 
 /* Screens */
 function show(id) { for (const name of ['home', 'chat', 'gate']) $(name).hidden = name !== id; }
-const GROUPS = [['Needs you', ['needsYou', 'waitingAtMac'], 'needs'], ['Working', ['working'], ''], ['Ready for a prompt', ['idle'], '']];
+const GROUPS = [['Needs you', ['needsYou', 'waitingAtMac'], 'needs'], ['Working', ['working'], ''], ['Ready for a prompt', ['idle'], ''], ['Closed on your Mac', ['idle'], '', true]];
 const ago = (seconds) => {
   const gap = Date.now() / 1000 - seconds;
   if (gap < 60) return 'now';
@@ -136,21 +136,30 @@ const panes = (ready, off) => el('div', { class: 'window' + (off ? ' off' : ''),
 const subtitle = (s) => s.status === 'waitingAtMac' ? `${s.project}, waiting for an answer on your Mac`
   : s.status === 'needsYou' ? `${s.project}, waiting for your answer` : s.startedFromPhone ? `${s.project}, started from your phone` : s.project;
 
+// One line about the Mac while it's connected. The apps say the same.
+const condition = ({ readiness: ready, battery, lidClosed }) => {
+  if (!ready.power) {
+    const charge = battery == null ? '' : `${battery}%`;
+    if (lidClosed) return !charge ? 'Lid closed, on battery' : `Lid closed. Battery ${charge}${battery <= 20 ? ', sleeps soon' : ''}`;
+    return (charge ? `On battery, ${charge}` : 'Running on battery') + (ready.awake ? '' : '. May go to sleep');
+  }
+  return !ready.awake ? 'May go to sleep' : lidClosed ? 'Lid closed, still awake' : 'Awake and connected';
+};
+
 function render() {
   if (!$('gate').hidden || !state) return;
   banner();
   if (current) return renderChat();
   show('home');
-  const warnings = [!state.readiness.power && 'Running on battery', !state.readiness.awake && 'May go to sleep'].filter(Boolean);
-  const groups = GROUPS.map(([name, kinds, css]) => {
-    const rows = state.sessions.filter((s) => kinds.includes(s.status));
+  const groups = GROUPS.map(([name, kinds, css, closed]) => {
+    const rows = state.sessions.filter((s) => kinds.includes(s.status) && !!s.closed === !!closed);
     return rows.length ? el('section', { class: 'group ' + css }, el('h2', {}, name), el('div', { class: 'rows' }, rows.map((s) =>
       el('button', { class: 'row', onclick: () => open(s.id) }, el('i', { class: 'mark ' + s.status }),
         el('div', { class: 'words' }, el('strong', {}, s.title), el('span', {}, subtitle(s))), el('time', {}, ago(s.updatedAt)))))) : null;
   });
   $('home').replaceChildren(
     el('header', { class: 'mac' }, panes(state.readiness, !online), el('div', {}, el('h1', {}, state.macName),
-      el('p', {}, !online ? 'Reconnecting' : warnings.length ? warnings.join('. ') : 'Awake and connected'))),
+      el('p', {}, !online ? 'Reconnecting' : condition(state)))),
     ...groups.filter(Boolean),
     state.sessions.length ? '' : el('p', { class: 'note' }, 'No Claude Code sessions are open. Start one on your Mac and it will appear here.'),
     state.sessions.length ? el('button', { class: 'button lamp new', onclick: newSession }, 'New session') : '');
@@ -173,7 +182,10 @@ async function load(id) {
   if (mine !== loadId || id !== current || result.offline) return;
   if (result.error) { toast(result.error); return; }
   const live = items;
-  items = result.items; merge(live);
+  // The Mac sends only the latest messages. Older ones we had stay above, and ones that arrived meanwhile stay below.
+  const known = new Set(result.items.map((i) => i.id)), meet = live.findIndex((i) => known.has(i.id)), end = result.items.at(-1)?.time || '';
+  items = (meet < 0 ? [] : live.slice(0, meet)).concat(result.items);
+  merge(meet < 0 ? live.filter((i) => (i.time || '~') >= end) : live.slice(meet));
   renderLog(true);
 }
 function merge(more) {
@@ -192,32 +204,44 @@ function renderChat() {
       el('header', { class: 'bar' }, el('button', { class: 'icon', 'aria-label': 'All sessions', onclick: () => history.back() }, icon(ICONS.back)),
         el('div', {}, el('h1', { id: 'title' }), el('p', { id: 'where' }))),
       el('div', { class: 'log', id: 'log' }), el('div', { id: 'asks' }),
-      el('div', { class: 'composer' }, el('p', { class: 'hint', id: 'hint' }), el('div', { class: 'field' }, box,
+      el('div', { class: 'composer' }, el('p', { class: 'hint', id: 'hint' }),
+        el('button', { class: 'button main', id: 'move', onclick: () => act('move', { now: session()?.move !== 'busy' }) }), el('button', { class: 'button', id: 'movenow', onclick: () => act('move', { now: true }) }, 'Stop Claude and continue now'),
+        el('button', { class: 'button', id: 'below', onclick: () => act('background') }, 'Run in background'), el('div', { class: 'field' }, box,
         el('button', { class: 'round halt', id: 'halt', 'aria-label': 'Stop Claude', onclick: halt }, icon(ICONS.stop)),
         el('button', { class: 'round', id: 'send', 'aria-label': 'Send prompt', onclick: send }, icon(ICONS.send)))));
   }
   $('title').textContent = s?.title || (current === 'new' ? 'New session' : 'Session closed');
   $('where').textContent = s ? s.path : '';
   const hint = !s ? (current === 'new' ? 'Starting on your Mac' : 'This session was closed on your Mac.')
-    : s.status === 'waitingAtMac' ? 'Claude is waiting for an answer in the window where this session is open. Only your Mac can answer it.'
-    : s.promptMode === 'blocked' ? 'Claude is working in this session on your Mac. You can prompt it when it finishes.'
-    : s.promptMode === 'copy' ? 'This session is open on your Mac. Your prompt continues in a copy, and the original stays as it is.' : '';
+    : s.promptMode !== 'direct' ? (s.note || 'This session can’t be prompted from your phone right now.') + (s.status === 'waitingAtMac' ? ' Claude is waiting for an answer on your Mac. Moving now drops that request.' : '')
+    : s.move === 'pending' ? 'This session moves to your phone when Claude finishes this turn. Prompts wait until then. Stop moves it now.'
+    : s.closed ? 'This session is closed on your Mac. Your prompt opens it again, in the same conversation.' : '';
+  document.querySelector('.field').hidden = !!s && s.promptMode !== 'direct';
+  $('move').hidden = !s?.move || s.move === 'pending' || s.status === 'waitingAtMac';
+  $('move').textContent = s?.move === 'busy' ? 'Continue here when Claude finishes' : 'Continue on this phone';
+  $('movenow').hidden = s?.move !== 'busy';
+  $('below').hidden = !s?.canBackground;
   $('hint').textContent = hint; $('hint').hidden = !hint;
   buttons(); renderAsks(); renderLog();
 }
 function buttons() {
   const s = session(), box = document.querySelector('.field textarea');
-  $('send').disabled = !s || s.promptMode === 'blocked' || !box.value.trim();
+  const pushes = !box.value.trim() && s?.queue?.length, busy = s?.status === 'working' || s?.status === 'needsYou';
+  $('send').disabled = !s || s.promptMode !== 'direct' || !(box.value.trim() || pushes);
+  $('send').setAttribute('aria-label', pushes ? 'Send waiting prompt now' : busy ? 'Queue prompt' : 'Send prompt');
+  box.placeholder = busy ? 'Queue a prompt' : 'Ask Claude';
   $('halt').hidden = !(s?.promptMode === 'direct' && (s.status === 'working' || s.status === 'needsYou'));
 }
 const grow = (box) => { box.style.height = 'auto'; box.style.height = box.scrollHeight + 'px'; };
 function send() {
   const box = document.querySelector('.field textarea'), text = box.value.trim();
-  if (!text || $('send').disabled) return;
+  if ($('send').disabled) return;
+  if (!text) return act(`queue/${session().queue[0].id}/now`);     // sending again pushes the first waiting prompt through
   box.value = ''; grow(box);
   outbox.add({ id: uid(), session: current, text });
   render(); renderLog(true);
 }
+async function act(what, body = {}) { const r = await call(`/api/sessions/${current}/${what}`, body); if (r.error) toast(r.error); }
 async function halt() { const r = await call(`/api/sessions/${current}/stop`, {}); if (r.error) toast(r.error); }
 
 /* Conversation. Nodes are reused, so long conversations stay smooth. */
@@ -241,6 +265,8 @@ function renderLog(jump) {
   for (const entry of outbox.all()) if (entry.session === current || (!entry.session && current === 'new'))
     wanted.push(el('div', { class: 'me unsent' }, entry.text, el('small', {}, entry.failed ? `Not sent. ${entry.failed}` : online ? 'Sending' : 'Will send when your Mac is back'),
       entry.failed ? el('div', { class: 'redo' }, el('button', { onclick: () => outbox.retry(entry.id) }, 'Try again'), el('button', { onclick: () => { outbox.remove(entry.id); render(); } }, 'Remove')) : null));
+  for (const q of s?.queue || []) wanted.push(el('div', { class: 'me unsent' }, q.text, el('small', {}, q.held || 'Waiting for Claude to finish'),
+    el('div', { class: 'redo' }, el('button', { onclick: () => act(`queue/${q.id}/now`) }, 'Send now'), el('button', { onclick: () => act(`queue/${q.id}/remove`) }, 'Remove'))));
   if (s?.error) wanted.push(el('p', { class: 'error' }, s.error));
   if (s?.status === 'working' && !draft.trim()) wanted.push(el('div', { class: 'thinking' }, el('i', { class: 'mark working' }), 'Claude is working'));
   if (!wanted.length && s) wanted.push(el('p', { class: 'note' }, 'Messages will appear here.'));
@@ -379,8 +405,11 @@ function gate() {
     if (result.error) { go.disabled = false; if (!result.offline) history.replaceState(null, '', '/'); toast(result.error); return; }
     history.replaceState(null, '', '/'); $('gate').hidden = true; probe();
   } }, 'Pair phone');
+  // On a phone with the app, it can take over, and it's the better place to be.
+  const app = /Android|iPhone|iPad/.test(navigator.userAgent) && el('a', { class: 'button main', href: `promptaway://pair?link=${encodeURIComponent(location.href)}` }, 'Open in the app');
+  if (app) go.className = 'button';
   $('gate').replaceChildren(panes({ awake: true, power: true, restart: true, reachable: true }), el('h1', {}, 'Pair this phone'),
-    el('p', {}, 'This phone will be able to read your Claude Code sessions and run prompts on your Mac. You can remove it on the Mac at any time.'), name, go);
+    el('p', {}, 'This phone will be able to read your Claude Code sessions and run prompts on your Mac. You can remove it on the Mac at any time.'), ...[app, name, go].filter(Boolean));
 }
 
 (async () => {

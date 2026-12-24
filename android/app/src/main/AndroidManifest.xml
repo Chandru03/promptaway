@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Asked for only when pairing over Wi-Fi. Tailscale doesn't need it. -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+    <!-- Asked for only when scanning the pairing code. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- For being told when Claude needs an answer. The service runs only while an agent works or waits. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Shows working agents in the status bar and Now Bar, as a Live Update. -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <!-- Android requires this one for a service that stays connected to another device over the network. -->
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- For unlocking the Mac: the saved password opens only after a fingerprint or the phone's PIN. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <!-- So we can say whether Tailscale still needs installing. -->
+    <queries><package android:name="com.tailscale.ipn" /></queries>
+
+    <!-- The Mac serves plain HTTP. Tailscale encrypts it, and PairLink refuses any address outside private networks. -->
+    <application
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/no_backup"
+        android:enableOnBackInvokedCallback="true"
+        android:icon="@mipmap/icon"
+        android:label="@string/app_name"
+        android:resizeableActivity="true"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Promptaway"
+        android:usesCleartextTraffic="true">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- The pairing page in the browser hands over with this link. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:host="pair" android:scheme="promptaway" />
+            </intent-filter>
+        </activity>
+        <!-- Tells One UI that this app has a live notification of its own for the status bar and the Now Bar. -->
+        <meta-data android:name="com.samsung.android.support.ongoing_activity" android:value="true" />
+        <service android:name=".Watch" android:exported="false" android:foregroundServiceType="connectedDevice" />
+    </application>
+</manifest>

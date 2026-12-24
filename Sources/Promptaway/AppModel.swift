@@ -7,6 +7,7 @@ import Observation
 import PromptawayCore
 #endif
 import ServiceManagement
+import UserNotifications
 
 @MainActor @Observable
 final class AppModel {
@@ -20,7 +21,7 @@ final class AppModel {
     @ObservationIgnored let hub: Hub
     @ObservationIgnored private var pairingTimer: Timer?
 
-    enum Page: String, CaseIterable { case leave = "Before you leave", sessions = "Sessions", phones = "Phones" }
+    enum Page: String, CaseIterable { case leave = "Before you leave", sessions = "Sessions", health = "Mac health", phones = "Phones" }
 
     init(hub: Hub) {
         self.hub = hub
@@ -29,11 +30,15 @@ final class AppModel {
 
     func received(_ new: Hub.MacState) {
         let addressChanged = new.addresses != state.addresses || new.allowLocalNetwork != state.allowLocalNetwork
+        let told = Set(state.snapshot.notices.map(\.id))
         state = new
+        for notice in new.snapshot.notices where !told.contains(notice.id) { show(notice) }
         if addressChanged, pairingTimer != nil { newPairingLink() }
     }
 
     var readiness: Readiness { state.snapshot.readiness }
+    /// The phone also lists closed sessions. On the Mac you can open those yourself.
+    var openSessions: [SessionInfo] { state.snapshot.sessions.filter { !$0.closed } }
     var approvals: [Approval] { state.snapshot.approvals }
 
     // MARK: Reachability
@@ -94,6 +99,52 @@ final class AppModel {
         refreshRestart()
     }
 
+    private(set) var editorProblem: String?
+    func setSharesWithEditor(_ on: Bool) {
+        editorProblem = nil
+        hub.setSharesWithEditor(on) { [weak self] problem in MainActor.assumeIsolated { self?.editorProblem = problem } }
+    }
+
+    // MARK: Away mode
+
+    private(set) var needsPower = false
+    private(set) var askingForPower = false
+    private(set) var powerProblem: String?
+    private(set) var needsAccess = false
+    private(set) var health: Health?
+
+    func refreshAway() {
+        needsAccess = !AXIsProcessTrusted()
+        needsPower = !PowerPermission.isAllowed
+    }
+
+    /// macOS asks for the password in its own window.
+    func setPower(allowed: Bool) {
+        askingForPower = true; powerProblem = nil
+        Task {
+            powerProblem = await Task.detached { allowed ? PowerPermission.ask() : PowerPermission.remove() }.value
+            askingForPower = false
+            refreshAway()
+            hub.powerPermissionChanged()
+        }
+    }
+
+    func askForAccess() { _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary) }
+
+    func readHealth() { hub.readHealth { [weak self] health in MainActor.assumeIsolated { self?.health = health } } }
+
+    /// Also on the Mac, because a trip may be started here.
+    private func show(_ notice: Notice) {
+        guard Bundle.main.bundleIdentifier != nil, ProcessInfo.processInfo.environment["PROMPTAWAY_SNAPSHOTS"] == nil else { return }
+        let content = UNMutableNotificationContent()
+        content.title = notice.title; content.body = notice.text; content.sound = .default
+        let request = UNNotificationRequest(identifier: notice.kind, content: content, trigger: nil)
+        Task {
+            let center = UNUserNotificationCenter.current()
+            if (try? await center.requestAuthorization(options: [.alert, .sound])) == true { try? await center.add(request) }
+        }
+    }
+
     func openLoginSettings() { SMAppService.openSystemSettingsLoginItems() }
 
     func showWindow(_ page: Page? = nil) {
@@ -119,10 +170,25 @@ extension AppModel {
         }
         state.snapshot.sessions = [session("1", "Fix login redirect loop", "storefront", .needsYou, phone: true), session("2", "Migrate billing tests to the new fixtures and clean up", "billing-service", .working),
                                    session("3", "Release notes for 4.2", "storefront", .idle, phone: true), session("4", "Explore cache options", "api-gateway", .idle)]
+        state.editor = ready ? .on : .off
         state.snapshot.readiness.awake = true
         state.snapshot.readiness.power = true
         state.snapshot.readiness.restart = ready
         state.snapshot.readiness.reachable = ready
+        state.snapshot.readiness.lid = ready
+        state.lid.exists = true; state.lid.wanted = ready; state.lid.holds = ready; state.lid.sure = ready
+        if ready {
+            state.snapshot.away.on = true; state.snapshot.away.ready = true
+            state.snapshot.away.steps = [.init(id: "lid", state: .done, title: "Works with the lid closed", text: "Down to 10% battery."),
+                                         .init(id: "power", state: .done, title: "Low Power Mode", text: "On. The battery lasts longer and the Mac stays cooler."),
+                                         .init(id: "hotspot", state: .doing, title: "Your iPhone’s hotspot", text: "Looking for your iPhone")]
+        } else { model.needsPower = true; model.needsAccess = true }
+        var health = Health()
+        health.cpu = ready ? 34 : 96; health.peakCpu = 97; health.memory = 71; health.peakMemory = 83; health.memoryUsed = 12_200_000_000; health.memoryTotal = 17_179_869_184
+        health.temperature = ready ? 58 : 97; health.peakTemperature = 98
+        health.busiest = [.init(name: "node", cpu: 18, memory: 0), .init(name: "Code Helper", cpu: 6, memory: 0)]
+        health.largest = [.init(name: "node", cpu: 0, memory: 3_100_000_000), .init(name: "Code Helper", cpu: 0, memory: 1_900_000_000)]
+        model.health = health
         if ready {
             state.addresses = Addresses(tailscale: "100.101.1.2")
             state.devices = [Device(id: "d", name: "iPhone", tokenHash: "", pairedAt: now, lastSeen: now)]

@@ -13,7 +13,7 @@ Use Claude Code from a phone when away from the MacBook. The main case: leave th
 - A request with an empty `Host` header crashed the server.
 - Live updates never arrived if messages loaded before the live connection opened. Following now starts with the connection, and the phone loads messages after it.
 - Prompts were refused for a moment after a restart. The server now opens only once Claude can be started. Refused prompts stay on the phone with a Try again button.
-- NordVPN was mistaken for Tailscale, so the app said it was safe to leave when it wasn't.
+- ExpressVPN was mistaken for Tailscale, so the app said it was safe to leave when it wasn't.
 - The end of a reply sometimes showed twice.
 
 ## Next

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- The first group is where everything goes that names no group: the pairing and the Mac's password. The widgets can't read it. The second holds only the counts for the widgets, see Board in LiveNote.swift. -->
+	<key>keychain-access-groups</key><array><string>$(AppIdentifierPrefix)com.promptaway.ios.$(DEVELOPMENT_TEAM)</string><string>$(AppIdentifierPrefix)com.promptaway.ios.$(DEVELOPMENT_TEAM).board</string></array>
+</dict>
+</plist>
