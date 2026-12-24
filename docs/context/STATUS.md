@@ -19,7 +19,7 @@ Updated 2026-12-24. Mac app and first Android app, both 0.1.0. The Android app a
 - **The Mac's screen on the Fold**, at up to the display's rate (60 on Chandru's MacBook Air), with a Mac keyboard, a trackpad with Mac gestures, and typing with the phone's own keyboard. Chandru saw the picture on the Fold, at about 28 frames a second before the speed-up. The controls were tested on the emulator against the Mac's test mode, which posts nothing.
 
 - **Unlocking the Mac with a fingerprint**, like Nimvo's Face ID. The password is kept only on the phone, encrypted with a key that opens only after the fingerprint or the phone's PIN. The Mac types it only at its lock screen. Tested on the emulator against the Mac's test mode.
-- **The Mac's sound** while its screen is open, as Opus. Tested on the emulator with a test tone.
+- **The Mac's sound** while its screen is open, as Opus. Chandru heard it on the Fold, with some crackling and lag. A buffer that adapts to the network was added to fix that. Not yet confirmed on the Fold.
 - The deck was redesigned after Nimvo's photos: a keyboard plate, capital letters, bare function icons, a voice button, and a smaller keyboard on the cover screen.
 
 ## Not tested yet

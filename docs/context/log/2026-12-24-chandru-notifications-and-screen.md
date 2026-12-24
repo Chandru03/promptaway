@@ -37,3 +37,9 @@ See STATUS.md.
 - Chandru asked for Nimvo's Face ID unlock, done with Android's fingerprint. Then for a better-looking deck after Nimvo's photos, then for the Mac's sound while sharing.
 - Built `Vault.kt`, `POST /api/unlock`, lock state in the snapshot, a lock card over the screen, the redesigned deck, and `AudioShare.swift` with a player on Android.
 - What went wrong: the platform fingerprint prompt crashed without `USE_BIOMETRIC`. A test of mine waited forever because `wait` in the shell also waited for the emulator it had started.
+
+## Smoother sound
+- The new build went on the Fold over Tailscale (`adb connect` to its Tailscale address; the office Wi-Fi keeps devices apart). Chandru heard the Mac's sound but said it crackled and lagged now and then, and should be as smooth as Spotify.
+- The Fold's log showed about 50 pieces a second, but 56 of 184 stretches of 100 pieces took over 2.06 s, so pieces came late or were lost.
+- Causes: the phone played each piece the moment it arrived, so any network hiccup ran the speaker dry, and it dropped pieces when the decoder was briefly busy. The Mac dropped sound whenever video filled the connection.
+- Fixed: `SoundBuffer` in `Remote.kt` (adaptive wait, fades, catch-up), a speaker thread that knows what the speaker still holds, no dropping on either side. Five unit tests play made-up networks through it.

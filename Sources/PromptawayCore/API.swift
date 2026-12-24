@@ -122,8 +122,9 @@ final class API {
                 connection.sendBinary(packet)
             }
         }, acks: acks, sendAudio: { [weak connection] packet in
-            // Sound is never held back for pacing, but it's dropped rather than queued on a slow link, so it never lags.
-            queue.async { if let connection, !connection.isClosed, connection.backlog < 10 { connection.sendBinary(packet) } }
+            // Sound is never held back for pacing or dropped for video: it's 16 KB a second, and a missing piece is a click.
+            // Only a connection that has stopped moving loses it. The phone's buffer and catch-up keep it in time.
+            queue.async { if let connection, !connection.isClosed, connection.backlog < 200 { connection.sendBinary(packet) } }
         }, audio: audio))
     }
 

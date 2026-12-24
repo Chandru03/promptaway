@@ -229,4 +229,74 @@ class LogicTest {
         assertEquals(false, text.contains("\n"))
         assertEquals("வணக்கம்\nok", JSONObject(text).getString("s"))
     }
+
+    /** Plays [arrivals] (milliseconds at which each 20 ms piece reaches the phone) through a [SoundBuffer] into a pretend speaker. */
+    private class Speaker(val buffer: SoundBuffer = SoundBuffer()) {
+        var ahead = 0; var dry = 0; var playing = false; var softly = false; var played = 0; var latest = 0
+        fun run(arrivals: List<Int>, until: Int) {
+            var next = 0
+            for (t in 0..until) {
+                while (next < arrivals.size && arrivals[next] <= t) { buffer.put(ByteArray(20 * SoundBuffer.BYTES_PER_MS) { 1 }, t.toLong()); next++ }
+                while (ahead < 40) {
+                    val gaps = buffer.gaps
+                    val piece = buffer.take(t.toLong(), ahead) ?: break
+                    ahead += piece.size / SoundBuffer.BYTES_PER_MS; playing = true; played++
+                    softly = buffer.gaps > gaps
+                }
+                if (ahead > 0) ahead-- else if (playing) { if (!softly) dry++; playing = false }   // silence without a fade: a click
+                latest = maxOf(latest, buffer.queuedMs + ahead)
+            }
+        }
+    }
+
+    @Test fun soundIsSmoothOnASteadyLink() {
+        val speaker = Speaker()
+        speaker.run(List(500) { it * 20 + 30 }, 10_000)
+        assertEquals(0, speaker.buffer.gaps)
+        assertEquals(0, speaker.dry)
+        assertTrue("everything played", speaker.played >= 495)
+    }
+
+    @Test fun soundRidesOutLatePieces() {
+        val random = java.util.Random(7)
+        var last = 0
+        // Up to 90 ms late, in order, as TCP delivers them. Late pieces bunch up behind each other.
+        val arrivals = List(1500) { i -> maxOf(last, i * 20 + random.nextInt(90)).also { last = it } }
+        val speaker = Speaker()
+        speaker.run(arrivals, 31_000)
+        assertEquals("never stops without a fade", 0, speaker.dry)
+        assertTrue("at most a gap or two while it learns: ${speaker.buffer.gaps}", speaker.buffer.gaps <= 2)
+    }
+
+    @Test fun soundFadesThroughAStallThenCatchesUp() {
+        val arrivals = (0 until 100).map { it * 20 } + (100 until 300).map { maxOf(it * 20, 2_600) } + (300 until 400).map { it * 20 }
+        val speaker = Speaker()
+        speaker.run(arrivals, 8_500)
+        assertEquals("the stall fades out, never clicks", 0, speaker.dry)
+        assertTrue(speaker.buffer.gaps >= 1)
+        assertTrue("waits longer after a gap", speaker.buffer.target > 100)
+        assertTrue("skips ahead after the burst: ${speaker.buffer.dropped}", speaker.buffer.dropped > 0)
+        assertTrue("never far behind the picture: ${speaker.latest} ms", speaker.latest <= SoundBuffer.MAX + SoundBuffer.CATCH_UP + 60)
+    }
+
+    @Test fun soundWaitShrinksWhenCalm() {
+        val buffer = SoundBuffer(target = 300)
+        val speaker = Speaker(buffer)
+        speaker.run(List(4000) { it * 20 }, 80_000)
+        assertTrue("shrank to ${buffer.target}", buffer.target < 300)
+        assertTrue(buffer.target >= SoundBuffer.MIN)
+    }
+
+    @Test fun fadesAreSoftEdges() {
+        val piece = ByteArray(960 * 4)
+        for (f in 0 until 960) for (c in 0..1) { piece[f * 4 + c * 2] = (1000 and 0xFF).toByte(); piece[f * 4 + c * 2 + 1] = (1000 shr 8).toByte() }
+        val up = piece.copyOf().also { SoundBuffer.fade(it, up = true) }
+        val down = piece.copyOf().also { SoundBuffer.fade(it, up = false) }
+        fun sample(p: ByteArray, f: Int) = ((p[f * 4].toInt() and 0xFF) or (p[f * 4 + 1].toInt() shl 8)).toShort().toInt()
+        assertEquals(0, sample(up, 0)); assertTrue(sample(up, 959) > 990)
+        assertEquals(1000, sample(down, 0)); assertTrue(sample(down, 959) < 10)
+        val negative = ByteArray(4) { if (it % 2 == 0) 0x18 else 0xFC.toByte() }     // -1000
+        SoundBuffer.fade(negative, up = false)
+        assertEquals(-1000, sample(negative, 0))
+    }
 }

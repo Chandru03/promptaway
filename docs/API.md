@@ -64,7 +64,7 @@ Open the event stream first and load messages after its first event. That way no
 ## The Mac's screen
 `GET /api/screen` needs the person's permission on the Mac: Screen Recording to see, Accessibility to control. Without it the answer is `403` with what to do, or a notice in the stream. Use a plain socket: the phone keeps writing after the answer starts.
 - **Down:** frames, each a 4-byte length, 1 byte flags (1 key frame, 2 notice as JSON), 8-byte capture time in ms, 2-byte width and height, then H.264 in Annex B. Key frames carry SPS and PPS. Big-endian.
-- **Sound:** with `audio=1`, flags 4 carry one Opus packet each, 20 ms of 48 kHz stereo at 128 kbit/s, using the standard 312 samples of delay. Send `{"t":"audio","on":false}` to stop it.
+- **Sound:** with `audio=1`, flags 4 carry one Opus packet each, 20 ms of 48 kHz stereo at 128 kbit/s, using the standard 312 samples of delay. Send `{"t":"audio","on":false}` to stop it. The Mac doesn't drop sound to make room for video, so a player should buffer about 100 ms to ride out the network, as Android's `SoundBuffer` does.
 - **Up:** one line of JSON per action, as described in `Sources/PromptawayCore/InputControl.swift`. With `acks=1`, send `{"t":"ack","c":<capture time>}` for each frame shown, and the Mac sends a new frame only while few are on their way.
 
 ## Messages

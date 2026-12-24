@@ -212,26 +212,117 @@ class ScreenLink(private val host: String, private val port: Int, private val to
 }
 
 /**
- * Plays the Mac's sound: Opus decoded by the phone, straight into a low-latency output. Nothing waits in a queue:
- * if the speaker falls behind, the late piece is dropped, so sound stays with the picture.
+ * Keeps the Mac's sound smooth over a jumpy network, the way music apps do: decoded sound waits here a little before it's played,
+ * so a piece that arrives late still arrives in time. If the network is jumpier than that, the wait grows by itself, and it shrinks
+ * again slowly while all is well, so sound stays close to the picture. Running dry fades out instead of clicking.
+ * Pure logic: [now] is in milliseconds, and pieces are 16-bit stereo at 48 kHz.
+ */
+class SoundBuffer(var target: Int = 100) {
+    private val pieces = ArrayDeque<ByteArray>()
+    private var bytes = 0
+    private var waiting = true
+    private var calmSince = 0L
+    var gaps = 0
+        private set
+    var dropped = 0
+        private set
+
+    val queuedMs: Int get() = bytes / BYTES_PER_MS
+
+    fun put(pcm: ByteArray, now: Long) {
+        if (pcm.isEmpty()) return
+        pieces.addLast(pcm); bytes += pcm.size
+        // Far behind, after the network stalled and then caught up all at once: skip ahead so sound doesn't trail the picture.
+        if (queuedMs > target + CATCH_UP) {
+            while (queuedMs > target + 40 && pieces.size > 1) { bytes -= pieces.removeFirst().size; dropped++ }
+            pieces.first().let { fade(it, up = true) }
+        }
+    }
+
+    /**
+     * The next piece to play, or null to wait a moment. [ahead] is how many milliseconds the speaker still has to play.
+     * The last piece is held back while the speaker has enough, because one more may arrive to follow it.
+     */
+    fun take(now: Long, ahead: Int): ByteArray? {
+        if (waiting) {
+            if (queuedMs + ahead < target) return null
+            waiting = false
+            calmSince = now
+            return pop().also { fade(it, up = true) }
+        }
+        if (pieces.isEmpty()) {
+            if (ahead < 5) waiting = true     // ran dry without warning, which only a stall in this phone causes
+            return null
+        }
+        if (pieces.size == 1 && ahead >= HOLD) return null
+        if (now - calmSince > CALM && target > MIN) { target = max(MIN, target - 10); calmSince = now }
+        val piece = pop()
+        if (pieces.isEmpty()) {
+            // The speaker is about to run dry: fade this one out, wait longer from now on, and refill before playing on.
+            fade(piece, up = false)
+            gaps++
+            target = min(MAX, target + 40)
+            waiting = true
+        }
+        return piece
+    }
+
+    private fun pop(): ByteArray = pieces.removeFirst().also { bytes -= it.size }
+
+    companion object {
+        const val BYTES_PER_MS = 48 * 4
+        const val MIN = 80
+        const val MAX = 400
+        const val CALM = 15_000L
+        const val CATCH_UP = 250
+        const val HOLD = 15
+
+        /** Ramps a piece in place, so starting or stopping is a soft edge rather than a click. */
+        fun fade(pcm: ByteArray, up: Boolean) {
+            val frames = pcm.size / 4
+            if (frames == 0) return
+            for (f in 0 until frames) {
+                val gain = if (up) f.toFloat() / frames else 1f - f.toFloat() / frames
+                for (c in 0..1) {
+                    val i = f * 4 + c * 2
+                    val v = ((pcm[i].toInt() and 0xFF) or (pcm[i + 1].toInt() shl 8)).toShort()
+                    val out = (v * gain).toInt()
+                    pcm[i] = (out and 0xFF).toByte(); pcm[i + 1] = ((out shr 8) and 0xFF).toByte()
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Plays the Mac's sound: Opus decoded by the phone, held briefly in a [SoundBuffer], then written to the speaker by its own thread.
+ * No piece is dropped on the way in. Packets wait for a free decoder slot instead.
  */
 class SoundPlayer {
     private val thread = android.os.HandlerThread("sound").apply { start() }
-    private val slots = java.util.concurrent.LinkedBlockingQueue<Int>()
+    private val lock = Object()
+    private val free = ArrayDeque<Int>()
+    private val incoming = ArrayDeque<Pair<ByteArray, Long>>()
+    private val buffer = SoundBuffer()
+    @Volatile private var running = true
     private var played = 0
     private val track = android.media.AudioTrack.Builder()
-        .setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE).build())
+        .setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC).build())
         .setAudioFormat(android.media.AudioFormat.Builder().setSampleRate(48_000).setChannelMask(android.media.AudioFormat.CHANNEL_OUT_STEREO).setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT).build())
-        .setBufferSizeInBytes(maxOf(android.media.AudioTrack.getMinBufferSize(48_000, android.media.AudioFormat.CHANNEL_OUT_STEREO, android.media.AudioFormat.ENCODING_PCM_16BIT), 48_000 * 4 / 10))
-        .setPerformanceMode(android.media.AudioTrack.PERFORMANCE_MODE_LOW_LATENCY).setTransferMode(android.media.AudioTrack.MODE_STREAM).build()
+        .setBufferSizeInBytes(maxOf(2 * android.media.AudioTrack.getMinBufferSize(48_000, android.media.AudioFormat.CHANNEL_OUT_STEREO, android.media.AudioFormat.ENCODING_PCM_16BIT), 40 * SoundBuffer.BYTES_PER_MS))
+        .setTransferMode(android.media.AudioTrack.MODE_STREAM).build()
     private val codec: MediaCodec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS).apply {
         setCallback(object : MediaCodec.Callback() {
-            override fun onInputBufferAvailable(codec: MediaCodec, index: Int) { slots.offer(index) }
+            override fun onInputBufferAvailable(codec: MediaCodec, index: Int) {
+                val next = synchronized(lock) { incoming.removeFirstOrNull() ?: run { free.addLast(index); null } }
+                if (next != null) feed(index, next.first, next.second)
+            }
             override fun onOutputBufferAvailable(codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
                 runCatching {
-                    codec.getOutputBuffer(index)?.let { pcm -> pcm.position(info.offset); pcm.limit(info.offset + info.size); track.write(pcm, info.size, android.media.AudioTrack.WRITE_NON_BLOCKING) }
+                    val pcm = ByteArray(info.size)
+                    codec.getOutputBuffer(index)?.let { it.position(info.offset); it.get(pcm) }
                     codec.releaseOutputBuffer(index, false)
-                    if (++played % 100 == 0) Log.i("Screen", "Sound: $played pieces played")
+                    synchronized(lock) { buffer.put(pcm, android.os.SystemClock.uptimeMillis()); lock.notifyAll() }
                 }
             }
             override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) { Log.w("Screen", "Sound", e) }
@@ -248,17 +339,46 @@ class SoundPlayer {
         start()
     }
 
-    init { track.play() }
+    private val speaker = Thread({
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
+        track.play()
+        var written = 0L
+        while (running) {
+            val ahead = ((written - (track.playbackHeadPosition.toLong() and 0xFFFFFFFFL)) / 48).toInt().coerceAtLeast(0)
+            val piece = synchronized(lock) {
+                buffer.take(android.os.SystemClock.uptimeMillis(), ahead) ?: run { runCatching { lock.wait(4) }; null }
+            } ?: continue
+            if (track.write(piece, 0, piece.size, android.media.AudioTrack.WRITE_BLOCKING) < 0) break
+            written += piece.size / 4
+            if (++played % 500 == 0) synchronized(lock) {
+                Log.i("Screen", "Sound: $played pieces played, ${buffer.gaps} gaps, ${buffer.dropped} skipped, waits ${buffer.target} ms")
+            }
+        }
+    }, "speaker").apply { start() }
 
-    fun play(opus: ByteArray, captured: Long) {
-        val slot = slots.poll() ?: return          // the decoder is busy: drop this 20 ms rather than wait
+    private fun feed(slot: Int, opus: ByteArray, captured: Long) {
         runCatching {
             codec.getInputBuffer(slot)!!.apply { clear(); put(opus) }
             codec.queueInputBuffer(slot, 0, opus.size, captured * 1000, 0)
         }
     }
 
+    fun play(opus: ByteArray, captured: Long) {
+        val slot = synchronized(lock) {
+            free.removeFirstOrNull() ?: run {
+                incoming.addLast(opus to captured)
+                if (incoming.size > 50) incoming.removeFirst()     // a decoder that stopped: don't hold more than a second
+                null
+            }
+        }
+        if (slot != null) feed(slot, opus, captured)
+    }
+
     fun close() {
+        running = false
+        synchronized(lock) { lock.notifyAll() }
+        runCatching { track.pause(); track.flush() }
+        speaker.join(200)
         runCatching { codec.stop() }; runCatching { codec.release() }
         runCatching { track.stop() }; runCatching { track.release() }
         thread.quitSafely()
