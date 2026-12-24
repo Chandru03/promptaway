@@ -23,7 +23,7 @@ Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. 
 - **Notifications on the iPhone** (iOS 26 or later): with another app in front, iOS gave the extra time, the connection was still there after a minute, and a permission request arrived as a notification. Tested on Hariharan's iPhone with iOS 27.3.
 - Mac app memory: about 20 MB with sharing on. Idle CPU, measured before sharing was added: about 0.01 s in 35 s
 
-- **The Mac's screen on the Fold**, at up to the display's rate (60 on Chandru's MacBook Air), with a Mac keyboard, a trackpad with Mac gestures, and typing with the phone's own keyboard. On the Fold, through a Tailscale relay, 90 seconds of use ran at 58 frames a second (median) with no stops over 2 s and no gaps in the sound, and Chandru called it fast. The picture was at half size (986 wide) for 79 of 87 measured seconds, so text is softer than it could be. The controls were tested on the emulator against the Mac's test mode, which posts nothing.
+- **The Mac's screen on the Fold**, at up to the display's rate (60 on Chandru's MacBook Air), with a Mac keyboard, a trackpad with Mac gestures, and typing with the phone's own keyboard. On the Fold, through a Tailscale relay, 90 seconds of use ran at 58 frames a second (median) with no stops over 2 s and no gaps in the sound, and Chandru called it fast. Since 10:50 the picture is at full size at rest and half size only while a lot moves on a slow link. Seen on the Fold for 32 seconds: sharp text, no stops, no gaps in the sound. The controls were tested on the emulator against the Mac's test mode, which posts nothing.
 
 - **Unlocking the Mac with a fingerprint**, like Nimvo's Face ID. The password is kept only on the phone, encrypted with a key that opens only after the fingerprint or the phone's PIN. The Mac types it only at its lock screen. Tested on the emulator against the Mac's test mode.
 - **The Mac's sound** while its screen is open, as Opus. On the Fold, with a buffer that adapts to the network, its log showed no gaps in 3,500 pieces.
@@ -59,7 +59,7 @@ Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. 
 - "Allow for this session" isn't offered on the phone. Each request is allowed once.
 
 ## Next
-Chandru asked on 2026-12-24 for the Mac's screen to be as quick as possible (60 to 120 fps). Next for it: find out why it stays at half size through the relay, zoom that asks the Mac for a sharper part of the screen, and a direct connection when Tailscale has to use a relay.
+Chandru asked on 2026-12-24 for the Mac's screen to be as quick as possible (60 to 120 fps). Next for it: zoom that asks the Mac for a sharper part of the screen, and a direct connection when Tailscale has to use a relay.
 
 Then:
 1. Use the Android app over Tailscale for a few days, with VS Code connected.

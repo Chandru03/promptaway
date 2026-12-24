@@ -90,6 +90,8 @@ class ScreenLink(private val host: String, private val port: Int, private val to
                 launch { write(socket) }
                 val input = DataInputStream(stream)
                 var size = 0 to 0
+                var flexible = false
+                var most = 0 to 0
                 // Free input slots, filled as the decoder hands them over.
                 val slots = java.util.concurrent.LinkedBlockingQueue<Int>()
                 val shown = java.util.concurrent.atomic.AtomicInteger()
@@ -112,6 +114,11 @@ class ScreenLink(private val host: String, private val port: Int, private val to
                     // It arrived. The Mac paces itself by this, not by when the decoder shows it, which can be a frame later.
                     send(Input("got", c = captured))
                     val key = flags == 1
+                    if (codec != null && size != (w to h) && key && flexible && w <= most.first && h <= most.second) {
+                        // The Mac sends smaller frames while a lot moves. This decoder takes the new size from the key frame, without a restart.
+                        size = w to h
+                        withContext(Dispatchers.Main) { onSize(w, h) }
+                    }
                     if (codec == null || size != (w to h)) {
                         if (!key) continue
                         codec?.let { it.stop(); it.release() }
@@ -130,7 +137,11 @@ class ScreenLink(private val host: String, private val port: Int, private val to
                                 override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) { Log.w("Screen", "Decoder", e) }
                                 override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {}
                             }, callbacks)
+                            flexible = codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).isFeatureSupported(android.media.MediaCodecInfo.CodecCapabilities.FEATURE_AdaptivePlayback)
+                            most = maxOf(w, width) to maxOf(h, h * maxOf(w, width) / w)
+                            Log.i("Screen", "Decoder changes size by itself: $flexible, up to $most")
                             configure(MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
+                                if (flexible) { setInteger(MediaFormat.KEY_MAX_WIDTH, most.first); setInteger(MediaFormat.KEY_MAX_HEIGHT, most.second) }
                                 setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
                                 setInteger(MediaFormat.KEY_PRIORITY, 0)
                                 setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())

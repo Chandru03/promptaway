@@ -1,3 +1,4 @@
+import CoreVideo
 import Foundation
 @testable import PromptawayCore
 
@@ -287,5 +288,37 @@ hub.queue.sync {
     if case .failure(let e) = hub.pair(code: "guess", name: "x") { check("guessing is slowed", e.status == 429) }
 }
 try? FileManager.default.removeItem(at: folder)
+func picture(_ paint: (Int, Int) -> UInt8) -> CVPixelBuffer {
+    var made: CVPixelBuffer?
+    CVPixelBufferCreate(nil, 1972, 1282, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, nil, &made)
+    let buffer = made!
+    CVPixelBufferLockBaseAddress(buffer, [])
+    let base = CVPixelBufferGetBaseAddressOfPlane(buffer, 0)!, row = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+    for y in 0..<1282 { for x in 0..<1972 { base.storeBytes(of: paint(x, y), toByteOffset: y * row + x, as: UInt8.self) } }
+    CVPixelBufferUnlockBaseAddress(buffer, [])
+    return buffer
+}
+let blank = picture { (_: Int, _: Int) -> UInt8 in 30 }
+let same = picture { (_: Int, _: Int) -> UInt8 in 30 }
+let typed = picture { (x: Int, y: Int) -> UInt8 in
+    let inLine = y >= 600 && y < 624 && x > 200 && x < 900
+    return inLine && x % 3 == 0 ? 200 : 30
+}
+let opened = picture { (x: Int, y: Int) -> UInt8 in
+    let inside = x > 300 && x < 1500 && y > 200 && y < 1000
+    return inside ? 230 : 30
+}
+func page(_ shift: Int) -> CVPixelBuffer {
+    picture { (x: Int, y: Int) -> UInt8 in
+        let line = (y + shift) / 14
+        let ink = line % 2 == 0 && (x * 31 + line * 17) % 5 < 2
+        return ink ? 40 : 230
+    }
+}
+check("a picture equal to the last one hasn't changed", ScreenShare.changed(blank, same) == 0)
+check("a typed line of text is a small change", ScreenShare.changed(blank, typed) < 0.04)
+check("an opening window is a big one", ScreenShare.changed(blank, opened) > 0.3)
+check("so is a page of text that scrolls", ScreenShare.changed(page(0), page(9)) > 0.04)
+
 print(failures == 0 ? "All \(total) checks passed" : "\(failures) of \(total) checks failed")
 exit(failures == 0 ? 0 : 1)
