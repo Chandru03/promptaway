@@ -34,6 +34,10 @@ class Storage(context: Context) {
         get() = prefs.getBoolean("listHidden", false)
         set(value) = prefs.edit().putBoolean("listHidden", value).apply()
 
+    var macSound: Boolean
+        get() = prefs.getBoolean("macSound", true)
+        set(value) = prefs.edit().putBoolean("macSound", value).apply()
+
     var askedToNotify: Boolean
         get() = prefs.getBoolean("askedToNotify", false)
         set(value) = prefs.edit().putBoolean("askedToNotify", value).apply()

@@ -32,3 +32,8 @@ See STATUS.md.
 - Built: `InputControl.swift` (pointer, keys, text, media keys), the deck on Android (`Deck.kt`, `Remote.kt`, `Screen.kt`), frame pacing by confirmations, the low-latency decoder, and the fastest refresh rate on the Fold.
 - Nimvo's longer videos are on Vimeo, which refused automated downloads. Its demo clips, captions and guides were enough.
 - Tested on the emulator with `PROMPTAWAY_SCREEN_TEST=1`, where the Mac draws a made-up screen and only logs input.
+
+## Unlocking, a redesign, and sound
+- Chandru asked for Nimvo's Face ID unlock, done with Android's fingerprint. Then for a better-looking deck after Nimvo's photos, then for the Mac's sound while sharing.
+- Built `Vault.kt`, `POST /api/unlock`, lock state in the snapshot, a lock card over the screen, the redesigned deck, and `AudioShare.swift` with a player on Android.
+- What went wrong: the platform fingerprint prompt crashed without `USE_BIOMETRIC`. A test of mine waited forever because `wait` in the shell also waited for the emulator it had started.

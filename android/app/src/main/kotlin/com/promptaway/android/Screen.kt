@@ -19,6 +19,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -91,6 +92,7 @@ fun MacScreen(model: AppModel, fold: androidx.window.layout.FoldingFeature?, onC
     var mode by rememberSaveable { mutableStateOf(DeckMode.Keys) }
     var deckShown by rememberSaveable { mutableStateOf(true) }
     var link by remember { mutableStateOf<ScreenLink?>(null) }
+    var sound by rememberSaveable { mutableStateOf(model.macSound) }
     val send: (Input) -> Unit = { link?.send(it) }
     val trackpad = remember { Trackpad(density.density) { link?.send(it) } }
     val keys = remember { Keys { link?.send(it) } }
@@ -120,6 +122,7 @@ fun MacScreen(model: AppModel, fold: androidx.window.layout.FoldingFeature?, onC
         while (true) {
             val made = model.screenLink() ?: return@LaunchedEffect run { problem = "This phone isn’t paired." }
             problem = null
+            made.sound = sound
             link = made
             val ended = made.run(target, { w, h -> shape = w.toFloat() / h }, { stats = it }, { notice = it })
             link = null
@@ -141,9 +144,14 @@ fun MacScreen(model: AppModel, fold: androidx.window.layout.FoldingFeature?, onC
             else -> maxHeight * 0.5f
         }
         Column(Modifier.fillMaxSize().imePadding()) {
-            Picture(Modifier.weight(1f).fillMaxWidth(), shape, deckShown, trackpad, send, { surface = it }, problem, notice, { notice = null })
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                Picture(Modifier.fillMaxSize(), shape, deckShown, trackpad, send, { surface = it }, problem, notice, { notice = null })
+                androidx.compose.animation.AnimatedVisibility(model.mac?.locked == true, Modifier.align(Alignment.BottomCenter), enter = slideInVertically(bouncy()) { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
+                    LockCard(model)
+                }
+            }
             AnimatedVisibility(deckShown, enter = slideInVertically(bouncy()) { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
-                DeckView(mode, { mode = it }, send, trackpad, keys, stats, { deckShown = false }, onClose,
+                DeckView(mode, { mode = it }, send, trackpad, keys, stats, { deckShown = false }, onClose, sound, { sound = it; model.macSound = it; link?.sound = it },
                     Modifier.fillMaxWidth().height(deckHeight).windowInsetsPadding(WindowInsets.safeDrawing.only(androidx.compose.foundation.layout.WindowInsetsSides.Horizontal + androidx.compose.foundation.layout.WindowInsetsSides.Bottom)))
             }
         }
@@ -274,5 +282,64 @@ private fun Picture(modifier: Modifier, shape: Float, deckShown: Boolean, trackp
         else if (problem == null && shape == 1.54f && zoom == 1f) Text("Connecting to your Mac’s screen", Modifier.align(Alignment.Center), color = Deck.soft, fontSize = 14.sp)
     }
 }
+
+/** Slides up over the lock screen, as in Nimvo: unlock with a fingerprint, or save the password first. */
+@Composable
+private fun LockCard(model: AppModel) {
+    val activity = LocalView.current.context.activity()
+    val scope = rememberCoroutineScope()
+    var setting by remember { mutableStateOf(false) }
+    var password by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    fun unlock() {
+        if (activity == null || busy) return
+        busy = true; message = null
+        scope.launch { message = model.unlockMac(activity)?.ifEmpty { null }; busy = false }
+    }
+    Column(Modifier.padding(12.dp).widthIn(max = 460.dp).fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(Deck.top.copy(alpha = 0.94f)).padding(20.dp, 18.dp),
+        Arrangement.spacedBy(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            GlyphIcon(Glyph.Lock, Deck.lamp, 24.dp)
+            Text(if (busy) "Unlocking your Mac" else "Your Mac is locked", color = Deck.ink, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+        }
+        when {
+            !model.canUnlock -> Text("Unlocking from here works only through Tailscale, so the password is always encrypted on the way.", color = Deck.soft, fontSize = 14.sp)
+            setting -> {
+                Text("Type your Mac’s login password once. It’s saved only on this phone, and only your fingerprint or the phone’s PIN can read it back. Your Mac types it only at its lock screen and doesn’t keep it.",
+                    color = Deck.soft, fontSize = 14.sp)
+                Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Deck.key).padding(16.dp, 13.dp)) {
+                    if (password.isEmpty()) Text("Mac password", color = Deck.soft, fontSize = 16.sp)
+                    androidx.compose.foundation.text.BasicTextField(password, { password = it }, Modifier.fillMaxWidth().semantics { contentDescription = "Mac password" },
+                        textStyle = androidx.compose.ui.text.TextStyle(color = Deck.ink, fontSize = 16.sp), singleLine = true, cursorBrush = androidx.compose.ui.graphics.SolidColor(Deck.lamp),
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password, autoCorrectEnabled = false))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LockButton("Not now", false) { setting = false; password = "" }
+                    LockButton("Save with fingerprint", true, password.isNotEmpty()) {
+                        if (activity != null) scope.launch {
+                            message = model.savePassword(activity, password)
+                            if (message == null) { password = ""; setting = false; unlock() }
+                        }
+                    }
+                }
+            }
+            model.passwordSaved -> LockButton(if (busy) "Unlocking" else "Unlock with fingerprint", true, !busy, Modifier.fillMaxWidth()) { unlock() }
+            else -> LockButton("Set up unlocking from this phone", true, modifier = Modifier.fillMaxWidth()) { setting = true }
+        }
+        message?.let { Text(it, color = Deck.lamp, fontSize = 14.sp) }
+        if (!setting) Text("After a restart, someone has to sign in at the Mac once.", color = Deck.soft.copy(alpha = 0.7f), fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun LockButton(text: String, main: Boolean, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) =
+    Box(modifier.height(48.dp).clip(RoundedCornerShape(24.dp)).background(if (main) Deck.lamp.copy(alpha = if (enabled) 1f else 0.4f) else Deck.key)
+        .semantics { contentDescription = text }
+        .pointerInput(enabled, onClick) { awaitEachGesture { awaitFirstDown(); if (enabled && waitForUpOrCancellation() != null) onClick() } }
+        .padding(horizontal = 20.dp), Alignment.Center) {
+        Text(text, color = if (main) Deck.onLamp else Deck.ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+    }
 
 private fun Context.activity(): Activity? = when (this) { is Activity -> this; is ContextWrapper -> baseContext.activity(); else -> null }

@@ -147,6 +147,7 @@ private fun Header(model: AppModel, onHide: (() -> Unit)?) {
                     context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
                 })
                 DropdownMenuItem({ Text("Show Mac screen") }, { menu = false; model.screenOpen = true })
+                if (model.passwordSaved) DropdownMenuItem({ Text("Forget your Mac’s password") }, { menu = false; model.forgetPassword() })
                 DropdownMenuItem({ Text("Unpair this phone") }, { menu = false; leaving = true })
             }
         }

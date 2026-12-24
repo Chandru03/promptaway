@@ -56,6 +56,11 @@ do {
     check("the request's text stays on the Mac", a.quiet.approvals.count == 1 && a.quiet.approvals[0].detail.isEmpty && a.quiet.approvals[0].summary.isEmpty)
 }
 
+// Unlocking: the password is typed with ordinary keys wherever the US layout has them
+check("lower and upper case keys", InputControl.keys["a"].map { $0 == (0, false) } == true && InputControl.keys["A"].map { $0 == (0, true) } == true)
+check("symbols need shift where they should", InputControl.keys["!"].map { $0 == (18, true) } == true && InputControl.keys["/"].map { $0 == (44, false) } == true && InputControl.keys["\\"].map { $0 == (42, false) } == true)
+check("every printable ASCII character has a key", (32...126).allSatisfy { InputControl.keys[Character(UnicodeScalar(UInt8($0)))] != nil })
+
 // Who may connect
 check("this Mac may connect", AccessPolicy.allows(local: "127.0.0.1", remote: "127.0.0.1", tailscale: "100.101.1.2", localNetwork: false))
 check("Tailscale may connect", AccessPolicy.allows(local: "100.101.1.2", remote: "100.90.3.4", tailscale: "100.101.1.2", localNetwork: false))

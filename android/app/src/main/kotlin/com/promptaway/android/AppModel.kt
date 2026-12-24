@@ -145,6 +145,42 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     // The Mac's screen
 
     var screenOpen by mutableStateOf(false)
+    /** Play the Mac's sound while its screen is open. Remembered. */
+    var macSound: Boolean
+        get() = storage.macSound
+        set(on) { storage.macSound = on }
+
+    // Unlocking the Mac
+
+    val vault = Vault(app)
+    var passwordSaved by mutableStateOf(vault.saved); private set
+
+    /** The password is only ever sent through Tailscale, which encrypts it. */
+    val canUnlock get() = pairing?.let { PairLink.isTailscale(it.host) || it.host == "127.0.0.1" } == true     // the second only in tests, through adb
+
+    /** Returns a message to show, or null when it worked. */
+    suspend fun savePassword(activity: android.app.Activity, password: String): String? {
+        val result = vault.save(activity, password)
+        passwordSaved = vault.saved
+        return (result as? Vault.Outcome.Failed)?.message
+    }
+
+    fun forgetPassword() { vault.forget(); passwordSaved = false }
+
+    /** Asks for the fingerprint, then has the Mac type its password at the lock screen. Returns a message, or null when it worked. */
+    suspend fun unlockMac(activity: android.app.Activity): String? {
+        if (!canUnlock) return "Your Mac’s password is only sent through Tailscale. Pair this phone over Tailscale to unlock from here."
+        val password = when (val result = vault.open(activity, "Unlock your Mac")) {
+            is Vault.Outcome.Done -> result.password
+            Vault.Outcome.Cancelled -> return ""
+            is Vault.Outcome.Failed -> { passwordSaved = vault.saved; return result.message }
+        }
+        return when (val reply = api?.post("/api/unlock", JSONObject().put("password", password))) {
+            is Reply.Ok -> null
+            is Reply.Refused -> reply.message
+            else -> "Can’t reach your Mac right now."
+        }
+    }
 
     /** Asks for about the width of this screen, so text stays sharp. */
     fun screenLink(): ScreenLink? {
@@ -242,6 +278,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     fun forget(message: String? = null) {
         storage.pairing = null      // also clears unsent prompts
+        forgetPassword()
         api = null; mac = null; online = false; unsent = emptyList(); typed.clear()
         open(null)
         pairing = null

@@ -20,6 +20,7 @@ The Mac's QR code holds `http://<address>:4587/pair#pair=<code>`. A code works o
 | `GET /api/events?session=<id>` | | Server-sent events. `session` is optional. |
 | `GET /api/events?quiet=1` | | For a phone whose app is closed. See Events. |
 | `GET /api/screen?width=<px>&acks=1` | | The Mac's screen as H.264, with taps and keys sent back on the same connection. See below. |
+| `POST /api/unlock` | `{"password"}` | `{"ok": true}`. Types the password at the Mac's lock screen and presses Return. Only through Tailscale or from the Mac itself, only while the screen is locked (`409` otherwise), at most 5 times a minute. Never stored. |
 | `GET /api/sessions/<id>/messages` | | `{"items": [...]}`, the most recent 80 |
 | `POST /api/sessions` | `{"id", "folder", "text"}` | `{"session"}`. `folder` must be a `path` from the state. |
 | `POST /api/sessions/<id>/prompt` | `{"id", "text", "copy"?}` | `{"session"}`. `409` if `promptMode` is `copy` and `copy` isn't `true`. With it, the prompt starts a copy and the **new id** is returned. While Claude works, the prompt joins `queue` instead. |
@@ -35,6 +36,7 @@ The Mac's QR code holds `http://<address>:4587/pair#pair=<code>`. A code works o
 ## State
 - `macName`
 - `editorConnected`: VS Code shares the sessions it starts
+- `locked`: the Mac's screen is locked
 - `readiness`: `awake`, `power`, `restart`, `reachable`
 - `sessions[]`: `id`, `title`, `project`, `path`, `status`, `promptMode`, `startedFromPhone`, `updatedAt`, `error`, `closed`, `note`, `needsReload`, `move`, `queue[]`, `canBackground`
   - `closed`: not running on the Mac. A prompt opens the same conversation again, with the same id.
@@ -62,6 +64,7 @@ Open the event stream first and load messages after its first event. That way no
 ## The Mac's screen
 `GET /api/screen` needs the person's permission on the Mac: Screen Recording to see, Accessibility to control. Without it the answer is `403` with what to do, or a notice in the stream. Use a plain socket: the phone keeps writing after the answer starts.
 - **Down:** frames, each a 4-byte length, 1 byte flags (1 key frame, 2 notice as JSON), 8-byte capture time in ms, 2-byte width and height, then H.264 in Annex B. Key frames carry SPS and PPS. Big-endian.
+- **Sound:** with `audio=1`, flags 4 carry one Opus packet each, 20 ms of 48 kHz stereo at 128 kbit/s, using the standard 312 samples of delay. Send `{"t":"audio","on":false}` to stop it.
 - **Up:** one line of JSON per action, as described in `Sources/PromptawayCore/InputControl.swift`. With `acks=1`, send `{"t":"ack","c":<capture time>}` for each frame shown, and the Mac sends a new frame only while few are on their way.
 
 ## Messages

@@ -13,6 +13,8 @@
     <!-- Android requires this one for a service that stays connected to another device over the network. -->
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- For unlocking the Mac: the saved password opens only after a fingerprint or the phone's PIN. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <!-- So we can say whether Tailscale still needs installing. -->
     <queries><package android:name="com.tailscale.ipn" /></queries>

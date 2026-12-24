@@ -34,6 +34,8 @@ enum class Move(val wire: String) { Ready("ready"), Busy("busy"), Pending("pendi
     val macName: String = "Your Mac", val readiness: Readiness = Readiness(),
     val sessions: List<Session> = emptyList(), val approvals: List<Approval> = emptyList(),
     val editorConnected: Boolean = false,
+    /** The Mac's screen is locked. */
+    val locked: Boolean = false,
 ) {
     /** An agent is working, waiting for this phone, or about to start on a prompt that waits. */
     val isBusy get() = approvals.isNotEmpty() || sessions.any { s ->
@@ -61,6 +63,7 @@ object Wire {
             macName = json.optString("macName", "Your Mac"),
             readiness = Readiness(ready.optBoolean("awake"), ready.optBoolean("power"), ready.optBoolean("restart"), ready.optBoolean("reachable")),
             editorConnected = json.optBoolean("editorConnected"),
+            locked = json.optBoolean("locked"),
             sessions = json.optJSONArray("sessions").map { s ->
                 Session(
                     id = s.getString("id"), title = s.optString("title"), project = s.optString("project"), path = s.optString("path"),

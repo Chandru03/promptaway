@@ -58,6 +58,8 @@ public final class Hub: @unchecked Sendable {
     private var listing = false, listAgain = false, lastListed = Date.distantPast, listScheduled = false
     private var publishScheduled = false, draftScheduled = false
     private var lastSent: MacState?
+    private var screenLocked = InputControl.testing || Hub.isScreenLocked()
+    private var lockWatchers: [NSObjectProtocol] = []
     private var someoneLooks: Bool { listeners.values.contains { !$0.quiet } }
 
     /// A quiet one is a phone in a pocket: it hears only when an agent starts, stops or needs someone, and causes no extra work here.
@@ -73,6 +75,13 @@ public final class Hub: @unchecked Sendable {
 
     public func start() {
         signal(SIGPIPE, SIG_IGN)
+        // macOS says when the screen locks and unlocks, so phones can offer to unlock it.
+        let center = DistributedNotificationCenter.default()
+        for (name, locked) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
+            lockWatchers.append(center.addObserver(forName: Notification.Name(name), object: nil, queue: nil) { [weak self] _ in
+                self?.queue.async { self?.screenLocked = locked; self?.publish() }
+            })
+        }
         queue.async { [self] in
             addresses = .current()
             awake.set(store.state.available)
@@ -449,6 +458,7 @@ public final class Hub: @unchecked Sendable {
         result.macName = Host.current().localizedName ?? "Mac"
         result.editorConnected = editor == .on
         result.readiness.awake = awake.isHeld
+        result.locked = screenLocked
         result.readiness.power = Power.isPluggedIn
         result.readiness.restart = restartsAutomatically
         result.readiness.reachable = store.state.available && addresses.tailscale != nil && serverError == nil
@@ -461,6 +471,23 @@ public final class Hub: @unchecked Sendable {
     private func folder(for path: String) -> String? {
         let known = Set(listed.map(\.cwd) + store.state.sessions.map(\.cwd) + closed.map(\.cwd))
         return known.first { $0 == path || ($0 as NSString).abbreviatingWithTildeInPath == path }
+    }
+
+    static func isScreenLocked() -> Bool {
+        (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true
+    }
+
+    /// Asked right before a password is typed, rather than trusting the last notification.
+    var isLocked: Bool { InputControl.testing ? screenLocked : Hub.isScreenLocked() }
+
+    /// Tests have no real lock screen: unlocking just says it worked.
+    func testUnlocked() { queue.asyncAfter(deadline: .now() + 0.5) { self.screenLocked = false; self.publish() } }
+
+    /// Through Tailscale's encryption or from this Mac itself. The local network option is plain HTTP.
+    func isEncrypted(local: String, remote: String) -> Bool {
+        guard let remote = IPv4(remote) else { return false }
+        if remote.isLoopback { return true }
+        return remote.isTailscale && addresses.tailscale.flatMap(IPv4.init) == IPv4(local)
     }
 
     // MARK: Publishing

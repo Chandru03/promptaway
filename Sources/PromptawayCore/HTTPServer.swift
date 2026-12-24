@@ -106,6 +106,7 @@ final class HTTPServer {
             case .ready:
                 guard case .hostPort(let local, _)? = raw.currentPath?.localEndpoint, case .hostPort(let remote, _)? = raw.currentPath?.remoteEndpoint,
                       self.admit("\(local)", "\(remote)") else { connection.close(); return }
+                connection.local = "\(local)"; connection.remote = "\(remote)"
                 connection.receive()
             case .failed, .cancelled: connection.close()
             default: break
@@ -118,6 +119,8 @@ final class HTTPServer {
 final class HTTPConnection {
     var onClose: (() -> Void)?
     var onRequest: ((Request) -> Void)?
+    /// The two ends of the connection, as "address:port".
+    var local = "", remote = ""
     /// What the other side sends while a binary stream is open.
     var onInput: ((Data) -> Void)?
     private var streamClosed: (() -> Void)?

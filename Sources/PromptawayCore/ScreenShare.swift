@@ -14,7 +14,12 @@ import VideoToolbox
 /// so frames never wait in a queue somewhere. How many may be on their way follows the shortest round trip seen,
 /// and the bit rate follows how often frames had to wait. Phones that don't confirm get every frame.
 final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
-    struct Viewer { var send: (Data, Bool) -> Void; var acks = false }
+    struct Viewer { var send: (Data, Bool) -> Void; var acks = false; var sendAudio: ((Data) -> Void)? = nil; var audio = false }
+
+    // The Mac's sound, as Opus. Flags 4 in the frame stream.
+    private let sound = DispatchQueue(label: "promptaway.sound", qos: .userInteractive)
+    private var encoder: OpusEncoder?
+    private var tone = 0.0
 
     /// Frames on their way to one phone, by capture time, with when each was sent.
     private struct Flight { var sent: [UInt64: Double] = [:]; var trips: [(at: Double, rtt: Double)] = []; var shortest = 0.05 }
@@ -65,6 +70,32 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
 
     /// After frames were skipped on a slow connection, the picture can only continue from a key frame.
     func needKey() { lock.lock(); forceKey = true; lock.unlock(); frames.asyncAfter(deadline: .now() + 0.25) { self.resend() } }
+
+    /// The phone wants the Mac's sound, or no longer does.
+    func setAudio(_ id: UUID, _ on: Bool) { lock.lock(); viewers[id]?.audio = on; lock.unlock() }
+
+    private func hearing() -> [(Data) -> Void] {
+        lock.lock(); defer { lock.unlock() }
+        return viewers.values.filter(\.audio).compactMap(\.sendAudio)
+    }
+
+    /// Runs on `sound`.
+    private func play(_ add: (OpusEncoder, (Data) -> Void) -> Void) {
+        let ears = hearing()
+        guard !ears.isEmpty else { encoder = nil; return }
+        if encoder == nil { encoder = OpusEncoder() }
+        guard let encoder else { return }
+        let now = UInt64(Date().timeIntervalSince1970 * 1000)
+        add(encoder) { opus in
+            var packet = Data(capacity: opus.count + 17)
+            withUnsafeBytes(of: UInt32(opus.count + 13).bigEndian) { packet.append(contentsOf: $0) }
+            packet.append(4)
+            withUnsafeBytes(of: now.bigEndian) { packet.append(contentsOf: $0) }
+            packet.append(contentsOf: [0, 0, 0, 0])
+            packet.append(opus)
+            ears.forEach { $0(packet) }
+        }
+    }
 
     /// The phone has shown the frame captured at [captured] ms.
     func ack(_ id: UUID, _ captured: UInt64) {
@@ -117,8 +148,13 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
             config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
             config.showsCursor = true
             config.queueDepth = 3
+            config.capturesAudio = true
+            config.sampleRate = Int(OpusEncoder.rate)
+            config.channelCount = OpusEncoder.channels
+            config.excludesCurrentProcessAudio = true
             let stream = SCStream(filter: SCContentFilter(display: display, excludingWindows: []), configuration: config, delegate: self)
             do { try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: frames) } catch { return log("Screen capture failed: \(error)") }
+            do { try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: sound) } catch { log("Sound capture failed: \(error)") }
             guard let session = makeSession(width: w, height: h) else { return log("Video encoder unavailable") }
             self.stream = stream; self.session = session; width = w; height = h; forceKey = true
             stream.startCapture { error in if let error { log("Screen capture didn't start: \(error.localizedDescription)") } }
@@ -142,6 +178,7 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
+        if type == .audio { if sample.isValid { play { encoder, emit in encoder.add(sample, emit: emit) } }; return }
         guard type == .screen, sample.isValid,
               let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
               (info[.status] as? Int).flatMap(SCFrameStatus.init) == .complete,
@@ -186,6 +223,7 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         CVPixelBufferUnlockBaseAddress(buffer, [])
         lock.lock(); last = buffer; lock.unlock()
         encode(buffer)
+        sound.async { self.play { encoder, emit in encoder.addTone(4_800, phase: &self.tone, emit: emit) } }
     }
 
     // MARK: Encoding

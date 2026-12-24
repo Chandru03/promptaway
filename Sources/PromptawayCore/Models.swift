@@ -81,6 +81,7 @@ public struct Snapshot: Codable, Equatable, Sendable {
     public var macName = ""
     public var editorConnected = false   // VS Code shares the sessions it starts
     public var readiness = Readiness()
+    public var locked = false            // the Mac's screen is locked
     public var sessions: [SessionInfo] = []
     public var approvals: [Approval] = []
     public init() {}

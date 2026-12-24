@@ -50,9 +50,11 @@ final class API {
                 ScreenShare.ask()
                 return connection.respond(403, json: ["error": "Allow Promptaway to record your Mac’s screen. On the Mac, open System Settings, then Privacy & Security, then Screen & System Audio Recording, switch on Promptaway, and choose Quit & Reopen."])
             }
-            screenStream(connection, width: Int(request.query["width"] ?? "") ?? 1600, acks: request.query["acks"] == "1")
+            screenStream(connection, width: Int(request.query["width"] ?? "") ?? 1600, acks: request.query["acks"] == "1", audio: request.query["audio"] == "1")
         case ("GET", "sessions", 3) where parts[2] == "messages":
             hub.messages(parts[1]) { result in self.reply(connection, result.map { ["items": Hub.object($0)] }) }
+        case ("POST", "unlock", 1):
+            unlock(request, connection)
         case ("POST", "sessions", 1):
             guard let (text, receipt) = prompt(body) else { return bad(connection) }
             reply(connection, hub.newSession(folder: body["folder"] as? String ?? "", text: text, receipt: receipt).map { ["session": $0] })
@@ -78,7 +80,7 @@ final class API {
     }
 
     /// Frames are skipped while the link is slow, and the picture restarts from the next key frame, so it never falls behind.
-    private func screenStream(_ connection: HTTPConnection, width: Int, acks: Bool) {
+    private func screenStream(_ connection: HTTPConnection, width: Int, acks: Bool, audio: Bool) {
         var key: UUID?, waiting = false
         let queue = hub.queue, screen = screen
         connection.startBinary { if let key { screen.remove(key) } }
@@ -91,6 +93,11 @@ final class API {
             while let end = pending.firstIndex(of: 10) {
                 let line = pending[pending.startIndex..<end]
                 pending = Data(pending[(end + 1)...])
+                // Sound on or off. Not input, so it needs no permission.
+                if line.count < 40, line.range(of: Data("\"audio\"".utf8)) != nil {
+                    if let key, let row = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any] { screen.setAudio(key, row["on"] as? Bool == true) }
+                    continue
+                }
                 // A confirmation that a frame was shown. Not input, so it needs no permission.
                 if line.count < 64, line.range(of: Data("\"ack\"".utf8)) != nil {
                     if let key, let row = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any], let c = (row["c"] as? NSNumber)?.uint64Value { screen.ack(key, c) }
@@ -114,7 +121,10 @@ final class API {
                 waiting = false
                 connection.sendBinary(packet)
             }
-        }, acks: acks))
+        }, acks: acks, sendAudio: { [weak connection] packet in
+            // Sound is never held back for pacing, but it's dropped rather than queued on a slow link, so it never lags.
+            queue.async { if let connection, !connection.isClosed, connection.backlog < 10 { connection.sendBinary(packet) } }
+        }, audio: audio))
     }
 
     /// A message for the person inside the frame stream: flags 2, then JSON.
@@ -126,6 +136,25 @@ final class API {
         packet.append(Data(count: 12))
         packet.append(json)
         return packet
+    }
+
+    private var unlocks: [Date] = []
+
+    /// The password is typed only into a locked Mac's lock screen, never kept, and only accepted through Tailscale.
+    private func unlock(_ request: Request, _ connection: HTTPConnection) {
+        guard hub.isEncrypted(local: connection.local, remote: connection.remote) else {
+            return connection.respond(403, json: ["error": "Your Mac’s password is only sent through Tailscale, and this phone is connected another way."])
+        }
+        guard let password = request.json["password"] as? String, !password.isEmpty, password.count <= 512 else { return bad(connection) }
+        unlocks = unlocks.filter { $0.timeIntervalSinceNow > -60 }
+        guard unlocks.count < 5 else { return connection.respond(429, json: ["error": "Too many tries. Wait a minute, then try again."]) }
+        unlocks.append(Date())
+        guard hub.isLocked else { return connection.respond(409, json: ["error": "Your Mac isn’t locked, so nothing was typed."]) }
+        guard input.unlock(password) else {
+            return connection.respond(403, json: ["error": "To unlock your Mac from here, allow Promptaway on the Mac: System Settings, then Privacy & Security, then Accessibility."])
+        }
+        if InputControl.testing { hub.testUnlocked() }
+        connection.respond(200, json: ["ok": true])
     }
 
     private func prompt(_ body: [String: Any]) -> (String, String)? {

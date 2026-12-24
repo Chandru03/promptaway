@@ -37,6 +37,7 @@ data class Input(val t: String, val x: Double = 0.0, val y: Double = 0.0, val b:
             "text" -> put("s", s)
             "media" -> put("k", s)
             "ack" -> put("c", c)
+            "audio" -> put("on", b == 1)
         }
     }.toString()
 
@@ -55,6 +56,11 @@ data class ScreenStats(val fps: Int = 0, val delay: Long = 0, val kbps: Int = 0,
  */
 class ScreenLink(private val host: String, private val port: Int, private val token: String, private val width: Int) {
     private val inputs = Channel<Input>(Channel.UNLIMITED)
+    private var player: SoundPlayer? = null
+
+    /** The Mac's sound. Switching it off also stops the Mac sending it. */
+    @Volatile var sound = true
+        set(on) { field = on; send(Input("audio", b = if (on) 1 else 0)); if (!on) { player?.close(); player = null } }
 
     /** Never blocks. Moves and scrolls that pile up are added together, so a slow link doesn't fall behind. */
     fun send(input: Input) { inputs.trySend(input) }
@@ -70,7 +76,7 @@ class ScreenLink(private val host: String, private val port: Int, private val to
                 socket.soTimeout = 15_000
                 socket.connect(InetSocketAddress(host, port), 8_000)
                 socket.getOutputStream().apply {
-                    write("GET /api/screen?width=$width&acks=1 HTTP/1.1\r\nHost: $host:$port\r\nAuthorization: Bearer $token\r\n\r\n".toByteArray()); flush()
+                    write("GET /api/screen?width=$width&acks=1&audio=${if (sound) 1 else 0} HTTP/1.1\r\nHost: $host:$port\r\nAuthorization: Bearer $token\r\n\r\n".toByteArray()); flush()
                 }
                 val stream = BufferedInputStream(socket.getInputStream(), 1 shl 16)
                 val head = readHead(stream)
@@ -95,6 +101,10 @@ class ScreenLink(private val host: String, private val port: Int, private val to
                     val captured = input.readLong()
                     val w = input.readUnsignedShort(); val h = input.readUnsignedShort()
                     val data = ByteArray(length - 13).also { input.readFully(it) }
+                    if (flags == 4) {
+                        if (sound) (player ?: SoundPlayer().also { player = it }).play(data, captured)
+                        continue
+                    }
                     if (flags == 2) {
                         runCatching { JSONObject(String(data)).optString("notice") }.getOrNull()?.let { withContext(Dispatchers.Main) { onNotice(it) } }
                         continue
@@ -150,6 +160,7 @@ class ScreenLink(private val host: String, private val port: Int, private val to
                 runCatching { codec?.stop() }; runCatching { codec?.release() }
                 inputs.close()
                 callbacks.looper.quitSafely()
+                player?.close(); player = null
             }
         }
         try { reader.join() } finally { withContext(NonCancellable + Dispatchers.IO) { runCatching { socket.close() } } }
@@ -197,6 +208,60 @@ class ScreenLink(private val host: String, private val port: Int, private val to
             if (tail == 0x0D0A0D0A) return bytes.toString(Charsets.UTF_8.name())
             if (bytes.size() > 16_384) throw IOException("Bad response")
         }
+    }
+}
+
+/**
+ * Plays the Mac's sound: Opus decoded by the phone, straight into a low-latency output. Nothing waits in a queue:
+ * if the speaker falls behind, the late piece is dropped, so sound stays with the picture.
+ */
+class SoundPlayer {
+    private val thread = android.os.HandlerThread("sound").apply { start() }
+    private val slots = java.util.concurrent.LinkedBlockingQueue<Int>()
+    private var played = 0
+    private val track = android.media.AudioTrack.Builder()
+        .setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE).build())
+        .setAudioFormat(android.media.AudioFormat.Builder().setSampleRate(48_000).setChannelMask(android.media.AudioFormat.CHANNEL_OUT_STEREO).setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT).build())
+        .setBufferSizeInBytes(maxOf(android.media.AudioTrack.getMinBufferSize(48_000, android.media.AudioFormat.CHANNEL_OUT_STEREO, android.media.AudioFormat.ENCODING_PCM_16BIT), 48_000 * 4 / 10))
+        .setPerformanceMode(android.media.AudioTrack.PERFORMANCE_MODE_LOW_LATENCY).setTransferMode(android.media.AudioTrack.MODE_STREAM).build()
+    private val codec: MediaCodec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS).apply {
+        setCallback(object : MediaCodec.Callback() {
+            override fun onInputBufferAvailable(codec: MediaCodec, index: Int) { slots.offer(index) }
+            override fun onOutputBufferAvailable(codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
+                runCatching {
+                    codec.getOutputBuffer(index)?.let { pcm -> pcm.position(info.offset); pcm.limit(info.offset + info.size); track.write(pcm, info.size, android.media.AudioTrack.WRITE_NON_BLOCKING) }
+                    codec.releaseOutputBuffer(index, false)
+                    if (++played % 100 == 0) Log.i("Screen", "Sound: $played pieces played")
+                }
+            }
+            override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) { Log.w("Screen", "Sound", e) }
+            override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {}
+        }, android.os.Handler(thread.looper))
+        // Opus needs its header and two timings before the first packet. The Mac's encoder uses the standard 312 samples of delay.
+        fun le(bytes: Int, value: Long) = java.nio.ByteBuffer.allocate(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply { if (bytes == 8) putLong(value) else putShort(value.toShort()) }.array()
+        val head = "OpusHead".toByteArray() + byteArrayOf(1, 2) + le(2, 312) + java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(48_000).array() + le(2, 0) + byteArrayOf(0)
+        configure(MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, 48_000, 2).apply {
+            setByteBuffer("csd-0", java.nio.ByteBuffer.wrap(head))
+            setByteBuffer("csd-1", java.nio.ByteBuffer.wrap(le(8, 312L * 1_000_000_000 / 48_000)))
+            setByteBuffer("csd-2", java.nio.ByteBuffer.wrap(le(8, 80_000_000)))
+        }, null, null, 0)
+        start()
+    }
+
+    init { track.play() }
+
+    fun play(opus: ByteArray, captured: Long) {
+        val slot = slots.poll() ?: return          // the decoder is busy: drop this 20 ms rather than wait
+        runCatching {
+            codec.getInputBuffer(slot)!!.apply { clear(); put(opus) }
+            codec.queueInputBuffer(slot, 0, opus.size, captured * 1000, 0)
+        }
+    }
+
+    fun close() {
+        runCatching { codec.stop() }; runCatching { codec.release() }
+        runCatching { track.stop() }; runCatching { track.release() }
+        thread.quitSafely()
     }
 }
 
@@ -317,21 +382,25 @@ data class KeyDef(
     val label: String, val code: Int = -1, val upper: String? = null, val width: Float = 1f,
     val mod: String? = null, val media: String? = null, val glyph: Glyph? = null, val mods: List<String> = emptyList(),
     val repeats: Boolean = false, val caps: Boolean = false, val small: Boolean = false,
+    /** Drawn as a bare icon, like the top row of a MacBook keyboard. */
+    val bare: Boolean = false,
+    /** Switches the cover screen's keyboard between letters and symbols. */
+    val layer: Boolean = false,
 )
 
-enum class Glyph { Keyboard, Trackpad, Search, Mission, Apps, BrightDown, BrightUp, Previous, Play, Next, Mute, VolumeDown, VolumeUp, Hide, Show, Close, Fit, Lock }
+enum class Glyph { Mic, Return, More, Keyboard, Trackpad, Search, Mission, Apps, BrightDown, BrightUp, Previous, Play, Next, Mute, VolumeDown, VolumeUp, Hide, Show, Close, Fit, Lock }
 
 /** The Mac's ANSI keyboard, every row 14.5 keys wide like the real one. */
 object MacLayout {
     private fun row(text: String, codes: List<Int>, uppers: String? = null) = text.mapIndexed { i, c -> KeyDef(c.toString(), codes[i], uppers?.getOrNull(i)?.toString()) }
 
     val function = listOf(
-        KeyDef("esc", 53, width = 1.5f, small = true),
-        KeyDef("", media = "brightnessDown", glyph = Glyph.BrightDown, width = 1.3f), KeyDef("", media = "brightnessUp", glyph = Glyph.BrightUp, width = 1.3f),
-        KeyDef("", 126, glyph = Glyph.Mission, mods = listOf("ctrl"), width = 1.3f), KeyDef("", 49, glyph = Glyph.Search, mods = listOf("cmd"), width = 1.3f),
-        KeyDef("", media = "previous", glyph = Glyph.Previous, width = 1.3f), KeyDef("", media = "play", glyph = Glyph.Play, width = 1.3f),
-        KeyDef("", media = "next", glyph = Glyph.Next, width = 1.3f), KeyDef("", media = "mute", glyph = Glyph.Mute, width = 1.3f),
-        KeyDef("", media = "volumeDown", glyph = Glyph.VolumeDown, width = 1.3f), KeyDef("", media = "volumeUp", glyph = Glyph.VolumeUp, width = 1.3f),
+        KeyDef("esc", 53, width = 1.5f, small = true, bare = true),
+        KeyDef("", media = "brightnessDown", glyph = Glyph.BrightDown, width = 1.3f, bare = true), KeyDef("", media = "brightnessUp", glyph = Glyph.BrightUp, width = 1.3f, bare = true),
+        KeyDef("", 126, glyph = Glyph.Mission, mods = listOf("ctrl"), width = 1.3f, bare = true), KeyDef("", 49, glyph = Glyph.Search, mods = listOf("cmd"), width = 1.3f, bare = true),
+        KeyDef("", media = "previous", glyph = Glyph.Previous, width = 1.3f, bare = true), KeyDef("", media = "play", glyph = Glyph.Play, width = 1.3f, bare = true),
+        KeyDef("", media = "next", glyph = Glyph.Next, width = 1.3f, bare = true), KeyDef("", media = "mute", glyph = Glyph.Mute, width = 1.3f, bare = true),
+        KeyDef("", media = "volumeDown", glyph = Glyph.VolumeDown, width = 1.3f, bare = true), KeyDef("", media = "volumeUp", glyph = Glyph.VolumeUp, width = 1.3f, bare = true),
     )
     val rows = listOf(
         row("`1234567890-=", listOf(50, 18, 19, 20, 21, 23, 22, 26, 28, 25, 29, 27, 24), "~!@#$%^&*()_+") + KeyDef("delete", 51, width = 1.5f, repeats = true, small = true),
@@ -344,6 +413,23 @@ object MacLayout {
         KeyDef(" ", 49, width = 6f, repeats = true),
         KeyDef("⌘", mod = "cmd", width = 1.25f), KeyDef("⌥", mod = "opt"),
     )
+    // The cover screen's keyboard: four rows, each 11 keys wide.
+    private val bottomCompact = { toggle: String -> listOf(KeyDef(toggle, width = 1.5f, layer = true, small = true), KeyDef("⌃", mod = "ctrl"), KeyDef("⌥", mod = "opt"),
+        KeyDef("⌘", mod = "cmd", width = 1.25f), KeyDef(" ", 49, width = 4f, repeats = true), KeyDef("return", 36, width = 2.25f, small = true)) }
+    val compactLetters = listOf(
+        listOf(KeyDef("⇥", 48)) + row("qwertyuiop", listOf(12, 13, 14, 15, 17, 16, 32, 34, 31, 35)),
+        listOf(KeyDef("⇪", width = 2f, caps = true)) + row("asdfghjkl", listOf(0, 1, 2, 3, 5, 4, 38, 40, 37)),
+        listOf(KeyDef("⇧", width = 1.5f, mod = "shift")) + row("zxcvbnm", listOf(6, 7, 8, 9, 11, 45, 46)) + KeyDef("⌫", 51, width = 2.5f, repeats = true),
+        bottomCompact("123"),
+    )
+    val compactSymbols = listOf(
+        listOf(KeyDef("⇥", 48)) + row("1234567890", listOf(18, 19, 20, 21, 23, 22, 26, 28, 25, 29), "!@#$%^&*()"),
+        listOf(KeyDef("esc", 53, small = true)) + row("-=[]\\;'`,.", listOf(27, 24, 33, 30, 42, 41, 39, 50, 43, 47), "_+{}|:\"~<>"),
+        listOf(KeyDef("⇧", width = 1.5f, mod = "shift"), KeyDef("/", 44, upper = "?"), KeyDef("←", 123, width = 1.4f, repeats = true), KeyDef("↓", 125, width = 1.4f, repeats = true),
+            KeyDef("↑", 126, width = 1.4f, repeats = true), KeyDef("→", 124, width = 1.4f, repeats = true), KeyDef("⌫", 51, width = 2.9f, repeats = true)),
+        bottomCompact("ABC"),
+    )
+
     val left = KeyDef("←", 123, repeats = true)
     val up = KeyDef("↑", 126, repeats = true)
     val down = KeyDef("↓", 125, repeats = true)

@@ -48,6 +48,11 @@ Facts that took effort to learn. Checked on 2026-12-23 with Claude Code 2.1.312 
 - In a synchronous decode loop a frame can wait for the next one to arrive before it's shown. MediaCodec's callbacks show each one at once.
 - Android shows "Viewing full screen" the first time an app hides the system bars, and it takes focus until dismissed.
 
+- macOS's AudioConverter encodes Opus (`kAudioFormatOpus`, 960 frames a packet). Android's MediaCodec decodes it given `csd-0` (OpusHead), `csd-1` (pre-skip in ns) and `csd-2` (seek pre-roll in ns).
+- The platform `BiometricPrompt` needs `USE_BIOMETRIC` in the manifest, or it throws and closes the app.
+- ScreenCaptureKit delivers system sound with `capturesAudio`, under the same Screen & System Audio Recording permission.
+- `CGSessionCopyCurrentDictionary` says whether the screen is locked, and distributed notifications `com.apple.screenIsLocked` and `com.apple.screenIsUnlocked` say when that changes.
+
 ## Policy (Anthropic's legal and compliance page)
 - People may sign in to the unmodified binary with their own subscription. Third-party apps may not offer Claude login or handle credentials.
 - The docs don't clearly cover an app like this. Ask in writing before a public release.

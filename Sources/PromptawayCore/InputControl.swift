@@ -155,6 +155,36 @@ final class InputControl: @unchecked Sendable {
         }
     }
 
+    /// Types the Mac's password at its lock screen and presses Return. The caller checked that the screen is locked.
+    /// Ordinary keys where the character has one, so the lock screen's secure field gets real key presses.
+    func unlock(_ password: String) -> Bool {
+        guard Self.allowed else { ask(); return false }
+        queue.async { [self] in
+            if Self.testing { return FileHandle.standardOutput.write(Data("unlock \(password.count) characters\n".utf8)) }
+            IOPMAssertionDeclareUserActivity("Promptaway unlocking" as CFString, kIOPMUserActiveLocal, &activity)   // wakes the display
+            usleep(700_000)
+            post(56, down: true, [.maskShift]); post(56, down: false, [])     // brings up the password field and types nothing
+            usleep(400_000)
+            for character in password {
+                if let (code, shift) = Self.keys[character] { key(code, shift ? ["shift"] : []) } else { type(String(character)) }
+                usleep(12_000)
+            }
+            usleep(150_000)
+            key(36, [])
+        }
+        return true
+    }
+
+    /// Characters on the Mac's US layout, and whether each needs shift.
+    static let keys: [Character: (CGKeyCode, Bool)] = {
+        let codes: [CGKeyCode] = [50, 18, 19, 20, 21, 23, 22, 26, 28, 25, 29, 27, 24, 12, 13, 14, 15, 17, 16, 32, 34, 31, 35, 33, 30, 42,
+                                  0, 1, 2, 3, 5, 4, 38, 40, 37, 41, 39, 6, 7, 8, 9, 11, 45, 46, 43, 47, 44]
+        var map: [Character: (CGKeyCode, Bool)] = [" ": (49, false)]
+        for (index, character) in "`1234567890-=qwertyuiop[]\\asdfghjkl;'zxcvbnm,./".enumerated() { map[character] = (codes[index], false) }
+        for (index, character) in "~!@#$%^&*()_+QWERTYUIOP{}|ASDFGHJKL:\"ZXCVBNM<>?".enumerated() { map[character] = (codes[index], true) }
+        return map
+    }()
+
     private func test(_ kind: String, _ row: [String: Any], _ line: Data) {
         switch kind {
         case "move": testPointer = CGPoint(x: min(max(testPointer.x + number(row, "x") / 1470, 0), 1), y: min(max(testPointer.y + number(row, "y") / 956, 0), 1))

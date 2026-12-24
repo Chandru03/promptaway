@@ -25,6 +25,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import android.content.Intent
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -86,8 +92,10 @@ import kotlinx.coroutines.launch
 object Deck {
     val top = Color(0xFF141A36)
     val bottom = Color(0xFF0A0D1E)
-    val key = Color(0xFF1F2649)
-    val keyDim = Color(0xFF181E3C)
+    val key = Color(0xFF2B335C)
+    val keyDim = Color(0xFF232A4F)
+    val plate = Color(0xFF1B2144)
+    val plateLow = Color(0xFF151A37)
     val edge = Color(0x1AFFFFFF)
     val ink = Color(0xFFE8EBFA)
     val soft = Color(0xFF8E97C2)
@@ -104,102 +112,163 @@ enum class DeckMode { Keys, Trackpad, Type }
 
 @Composable
 fun DeckView(mode: DeckMode, onMode: (DeckMode) -> Unit, send: (Input) -> Unit, trackpad: Trackpad, keys: Keys, stats: ScreenStats,
-             onHide: () -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier) {
-    Column(modifier.background(Brush.verticalGradient(listOf(Deck.top, Deck.bottom))).padding(horizontal = 8.dp).padding(top = 6.dp, bottom = 8.dp)) {
-        Toolbar(mode, onMode, send, stats, onHide, onClose)
-        Spacer(Modifier.height(6.dp))
+             onHide: () -> Unit, onClose: () -> Unit, sound: Boolean = true, onSound: (Boolean) -> Unit = {}, modifier: Modifier = Modifier) {
+    var more by remember { mutableStateOf(false) }
+    // The phone's own voice typing: what you say is typed on the Mac, in any language the phone understands.
+    val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let { send(Input("text", s = it)) }
+    }
+    val context = LocalContext.current
+    fun speak() {
+        val ask = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak, and it’s typed on your Mac")
+        if (ask.resolveActivity(context.packageManager) != null) voice.launch(ask) else onMode(DeckMode.Type)
+    }
+    Column(modifier.background(Brush.verticalGradient(listOf(Deck.top, Deck.bottom))).padding(horizontal = 8.dp).padding(top = 2.dp, bottom = 8.dp)) {
+        Toolbar(mode, onMode, send, more, { more = !more }, ::speak)
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (mode) {
                 DeckMode.Keys -> Keyboard(keys, Modifier.fillMaxSize())
                 DeckMode.Trackpad -> TrackpadView(trackpad, send, Modifier.fillMaxSize())
                 DeckMode.Type -> TypeBar(send, { onMode(DeckMode.Keys) }, Modifier.fillMaxWidth().align(Alignment.TopCenter))
             }
+            if (more) MorePanel(send, stats, { more = false }, onHide, onClose, sound, onSound, Modifier.align(Alignment.TopEnd))
         }
     }
 }
 
-// Toolbar
+// Toolbar: modes on the left, the voice button in the middle, Return and app switching on the right, as on Nimvo.
 
 @Composable
-private fun Toolbar(mode: DeckMode, onMode: (DeckMode) -> Unit, send: (Input) -> Unit, stats: ScreenStats, onHide: () -> Unit, onClose: () -> Unit) {
-    Row(Modifier.fillMaxWidth().height(44.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-        Row(Modifier.clip(RoundedCornerShape(22.dp)).background(Deck.keyDim).padding(3.dp), Arrangement.spacedBy(2.dp)) {
-            Segment(Glyph.Keyboard, "Keyboard", mode == DeckMode.Keys) { onMode(DeckMode.Keys) }
-            Segment(Glyph.Trackpad, "Trackpad", mode == DeckMode.Trackpad) { onMode(DeckMode.Trackpad) }
+private fun Toolbar(mode: DeckMode, onMode: (DeckMode) -> Unit, send: (Input) -> Unit, more: Boolean, onMore: () -> Unit, onVoice: () -> Unit) {
+    Box(Modifier.fillMaxWidth().height(54.dp)) {
+        Row(Modifier.align(Alignment.CenterStart), Arrangement.spacedBy(2.dp), Alignment.CenterVertically) {
+            Bare(Glyph.Keyboard, "Keyboard", mode == DeckMode.Keys) { onMode(DeckMode.Keys) }
+            Bare(Glyph.Trackpad, "Trackpad", mode == DeckMode.Trackpad) { onMode(DeckMode.Trackpad) }
+            Bare(null, "Type with this phone’s keyboard", mode == DeckMode.Type, text = "Aa") { onMode(if (mode == DeckMode.Type) DeckMode.Keys else DeckMode.Type) }
         }
-        Chip("Aa", "Type with this phone’s keyboard", mode == DeckMode.Type) { onMode(if (mode == DeckMode.Type) DeckMode.Keys else DeckMode.Type) }
-        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-            Chip("esc", "Escape") { send(Input.key(53)) }
-            Chip(null, "Spotlight", glyph = Glyph.Search) { send(Input.key(49, "cmd")) }
-            Chip(null, "Mission Control", glyph = Glyph.Mission) { send(Input.key(126, "ctrl")) }
-            Chip("⌘ Tab", "Switch apps") { send(Input.key(48, "cmd")) }
-            Chip("⌘ C", "Copy") { send(Input.key(8, "cmd")) }
-            Chip("⌘ V", "Paste") { send(Input.key(9, "cmd")) }
-            Chip("⌘ Z", "Undo") { send(Input.key(6, "cmd")) }
-            Chip(null, "Lock screen", glyph = Glyph.Lock) { send(Input.key(12, "cmd", "ctrl")) }
+        Lit({ Modifier.size(46.dp).clip(CircleShape) }, Deck.ink, "Speak to type", Modifier.align(Alignment.Center), onVoice) { front -> GlyphIcon(Glyph.Mic, { lerp(Deck.bottom, Deck.onLamp, front()) }, 24.dp) }
+        Row(Modifier.align(Alignment.CenterEnd), Arrangement.spacedBy(2.dp), Alignment.CenterVertically) {
+            Bare(Glyph.Apps, "Switch apps") { send(Input.key(48, "cmd")) }
+            Bare(Glyph.Return, "Return") { send(Input.key(36)) }
+            Bare(Glyph.More, "More", more, onClick = onMore)
         }
-        if (stats.fps > 0) Text("${stats.fps} fps · ${stats.delay.coerceAtLeast(0)} ms", color = Deck.soft, fontSize = 11.sp, maxLines = 1)
-        Chip(null, "Hide controls", glyph = Glyph.Hide, onClick = onHide)
-        Chip(null, "Close Mac screen", glyph = Glyph.Close, onClick = onClose)
     }
 }
 
+/** A button that lights lamp-yellow while pressed, like a key. [shape] gives its size and clip. */
 @Composable
-private fun Segment(glyph: Glyph, name: String, on: Boolean, onClick: () -> Unit) {
+private fun Lit(shape: () -> Modifier, back: Color, name: String, modifier: Modifier = Modifier, onClick: () -> Unit, content: @Composable (front: () -> Float) -> Unit) {
     val view = LocalView.current
-    Box(Modifier.size(46.dp, 38.dp).clip(RoundedCornerShape(19.dp)).background(if (on) Deck.modOn else Color.Transparent)
-        .semantics { contentDescription = name; role = Role.Tab }
-        .pointerInput(onClick) { awaitEachGesture { awaitFirstDown(); if (waitForUpOrCancellation() != null) { view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK); onClick() } } },
-        Alignment.Center) { GlyphIcon(glyph, if (on) Deck.onMod else Deck.soft, 22.dp) }
-}
-
-/** A toolbar button. It lights like a key, so everything on the deck feels the same under a finger. */
-@Composable
-private fun Chip(text: String?, name: String, on: Boolean = false, glyph: Glyph? = null, onClick: () -> Unit) {
-    val view = LocalView.current
-    val light = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
-    val back = lerp(if (on) Deck.modOn else Deck.key, Deck.lamp, light.value)
-    val front = lerp(if (on) Deck.onMod else Deck.ink, Deck.onLamp, light.value)
-    Box(Modifier.height(38.dp).clip(RoundedCornerShape((19 - 8 * light.value).dp)).background(back)
+    val light = remember { Animatable(0f) }
+    Box(modifier.then(shape()).drawBehind { drawRect(lerp(back, Deck.lamp, light.value)) }
         .semantics { contentDescription = name; role = Role.Button }
         .pointerInput(onClick) {
             awaitEachGesture {
                 awaitFirstDown()
-                scope.launch { light.snapTo(1f) }
+                scope.launch(start = CoroutineStart.UNDISPATCHED) { light.snapTo(1f) }
                 view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                 val up = waitForUpOrCancellation()
                 scope.launch { light.animateTo(0f, tween(300, easing = FastOutSlowInEasing)) }
                 if (up != null) onClick()
             }
-        }.padding(horizontal = if (text == null) 10.dp else 13.dp), Alignment.Center) {
-        if (glyph != null) GlyphIcon(glyph, front, 20.dp) else Text(text!!, color = front, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+        }, Alignment.Center) { content { light.value } }
+}
+
+/** A toolbar icon with no plate, as on Nimvo. A chosen mode sits on a soft dusk circle. */
+@Composable
+private fun Bare(glyph: Glyph?, name: String, on: Boolean = false, text: String? = null, onClick: () -> Unit) =
+    Lit({ Modifier.size(44.dp).clip(CircleShape) }, if (on) Deck.modOn else Color.Transparent, name, onClick = onClick) { light ->
+        val front = { lerp(if (on) Deck.onMod else Deck.ink, Deck.onLamp, light()) }
+        if (glyph != null) GlyphIcon(glyph, front, 22.dp) else BasicText(text!!, style = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, fontFamily = Sans), color = front)
+    }
+
+/** Everything else, out of the way until needed. */
+@Composable
+private fun MorePanel(send: (Input) -> Unit, stats: ScreenStats, onDone: () -> Unit, onHide: () -> Unit, onClose: () -> Unit, sound: Boolean, onSound: (Boolean) -> Unit, modifier: Modifier) {
+    Column(modifier.padding(top = 4.dp).widthIn(max = 380.dp).clip(RoundedCornerShape(24.dp)).background(Deck.top).border(1.dp, Deck.padEdge, RoundedCornerShape(24.dp)).padding(14.dp),
+        Arrangement.spacedBy(8.dp)) {
+        fun act(input: Input) = { send(input); onDone() }
+        Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) {
+            Chip("esc", "Escape", onClick = act(Input.key(53)))
+            Chip(null, "Spotlight", glyph = Glyph.Search, onClick = act(Input.key(49, "cmd")))
+            Chip(null, "Mission Control", glyph = Glyph.Mission, onClick = act(Input.key(126, "ctrl")))
+            Chip(null, "Lock screen", glyph = Glyph.Lock, onClick = act(Input.key(12, "cmd", "ctrl")))
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) {
+            Chip("⌘ C", "Copy", onClick = act(Input.key(8, "cmd")))
+            Chip("⌘ V", "Paste", onClick = act(Input.key(9, "cmd")))
+            Chip("⌘ Z", "Undo", onClick = act(Input.key(6, "cmd")))
+            Chip("⌘ W", "Close window", onClick = act(Input.key(13, "cmd")))
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) {
+            Chip(if (sound) "Mac sound on" else "Mac sound off", "Mac sound", on = sound, glyph = if (sound) Glyph.VolumeUp else Glyph.Mute) { onSound(!sound) }
+            Chip("Hide controls", "Hide controls") { onDone(); onHide() }
+            Chip("Close", "Close Mac screen") { onDone(); onClose() }
+        }
+        if (stats.fps > 0) Text("${stats.fps} frames a second · ${stats.delay.coerceAtLeast(0)} ms · ${"%.1f".format(stats.kbps / 1000.0)} Mbit/s",
+            Modifier.padding(start = 4.dp), color = Deck.soft, fontSize = 12.sp)
     }
 }
 
+/** A labelled button in the panel. It lights like a key, so everything on the deck feels the same under a finger. */
+@Composable
+private fun Chip(text: String?, name: String, on: Boolean = false, glyph: Glyph? = null, onClick: () -> Unit) =
+    Lit({ Modifier.height(40.dp).clip(RoundedCornerShape(20.dp)) }, if (on) Deck.modOn else Deck.key, name, onClick = onClick) { light ->
+        val front = { lerp(if (on) Deck.onMod else Deck.ink, Deck.onLamp, light()) }
+        Box(Modifier.padding(horizontal = if (text == null) 11.dp else 14.dp)) {
+            if (glyph != null) GlyphIcon(glyph, front, 20.dp) else BasicText(text!!, style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium, fontFamily = Sans), color = front, maxLines = 1)
+        }
+    }
+
 // Keyboard
 
+/**
+ * The keys sit on one rounded plate, like a MacBook's keyboard deck. On a wide screen it's the full Mac keyboard.
+ * On the cover screen it's a phone-sized one with bigger keys, and a 123 key for numbers and symbols.
+ */
 @Composable
-private fun Keyboard(keys: Keys, modifier: Modifier) = BoxWithConstraints(modifier) {
-    val gap = 5.dp
-    val unit = (maxWidth - gap * 14) / 14.5f
-    // Five full rows and a short one for the function keys, sized to whatever room the deck has.
-    val rowHeight = ((maxHeight - gap * 5) / 5.6f).coerceIn(30.dp, 68.dp)
-    val fnHeight = rowHeight * 0.6f
-    val narrow = unit * 1.5f < 58.dp
-    Column(Modifier.fillMaxSize(), Arrangement.spacedBy(gap, Alignment.Bottom)) {
-        Row(Modifier.height(fnHeight), Arrangement.spacedBy(gap)) { MacLayout.function.forEach { KeyCap(it, keys, narrow, Modifier.width(unit * it.width + gap * (it.width - 1)).fillMaxHeight()) } }
-        MacLayout.rows.forEach { row ->
-            Row(Modifier.height(rowHeight), Arrangement.spacedBy(gap)) { row.forEach { KeyCap(it, keys, narrow, Modifier.width(unit * it.width + gap * (it.width - 1)).fillMaxHeight()) } }
-        }
-        Row(Modifier.height(rowHeight), Arrangement.spacedBy(gap)) {
-            MacLayout.bottom.forEach { KeyCap(it, keys, narrow, Modifier.width(unit * it.width + gap * (it.width - 1)).fillMaxHeight()) }
-            KeyCap(MacLayout.left, keys, narrow, Modifier.width(unit).fillMaxHeight(0.5f).align(Alignment.Bottom))
-            Column(Modifier.width(unit).fillMaxHeight(), Arrangement.spacedBy(2.dp)) {
-                KeyCap(MacLayout.up, keys, narrow, Modifier.fillMaxWidth().weight(1f))
-                KeyCap(MacLayout.down, keys, narrow, Modifier.fillMaxWidth().weight(1f))
+private fun Keyboard(keys: Keys, modifier: Modifier) = BoxWithConstraints(modifier.padding(top = 2.dp)) {
+    val compact = maxWidth < 560.dp
+    var symbols by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxSize().clip(RoundedCornerShape(22.dp)).background(Brush.verticalGradient(listOf(Deck.plate, Deck.plateLow)))
+        .border(1.dp, Deck.edge, RoundedCornerShape(22.dp)).padding(7.dp)) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val gap = if (compact) 6.dp else 5.dp
+            if (compact) {
+                val rows = if (symbols) MacLayout.compactSymbols else MacLayout.compactLetters
+                val unit = (maxWidth - gap * 10) / 11f
+                val rowHeight = ((maxHeight - gap * 3) / 4f).coerceIn(36.dp, 72.dp)
+                Column(Modifier.fillMaxSize(), Arrangement.spacedBy(gap, Alignment.CenterVertically)) {
+                    rows.forEach { row ->
+                        Row(Modifier.height(rowHeight), Arrangement.spacedBy(gap)) {
+                            row.forEach { KeyCap(it, keys, true, Modifier.width(unit * it.width + gap * (it.width - 1)).fillMaxHeight()) { symbols = !symbols } }
+                        }
+                    }
+                }
+            } else {
+                val unit = (maxWidth - gap * 14) / 14.5f
+                // Five full rows and a short one for the function keys, sized to whatever room the deck has.
+                val rowHeight = ((maxHeight - gap * 5) / 5.55f).coerceIn(30.dp, 68.dp)
+                val fnHeight = rowHeight * 0.55f
+                val narrow = unit * 1.5f < 58.dp
+                Column(Modifier.fillMaxSize(), Arrangement.spacedBy(gap, Alignment.CenterVertically)) {
+                    Row(Modifier.height(fnHeight), Arrangement.spacedBy(gap)) { MacLayout.function.forEach { KeyCap(it, keys, narrow, Modifier.width(unit * it.width + gap * (it.width - 1)).fillMaxHeight()) } }
+                    MacLayout.rows.forEach { row ->
+                        Row(Modifier.height(rowHeight), Arrangement.spacedBy(gap)) { row.forEach { KeyCap(it, keys, narrow, Modifier.width(unit * it.width + gap * (it.width - 1)).fillMaxHeight()) } }
+                    }
+                    Row(Modifier.height(rowHeight), Arrangement.spacedBy(gap)) {
+                        MacLayout.bottom.forEach { KeyCap(it, keys, narrow, Modifier.width(unit * it.width + gap * (it.width - 1)).fillMaxHeight()) }
+                        KeyCap(MacLayout.left, keys, narrow, Modifier.width(unit).fillMaxHeight(0.5f).align(Alignment.Bottom))
+                        Column(Modifier.width(unit).fillMaxHeight(), Arrangement.spacedBy(2.dp)) {
+                            KeyCap(MacLayout.up, keys, narrow, Modifier.fillMaxWidth().weight(1f))
+                            KeyCap(MacLayout.down, keys, narrow, Modifier.fillMaxWidth().weight(1f))
+                        }
+                        KeyCap(MacLayout.right, keys, narrow, Modifier.width(unit).fillMaxHeight(0.5f).align(Alignment.Bottom))
+                    }
+                }
             }
-            KeyCap(MacLayout.right, keys, narrow, Modifier.width(unit).fillMaxHeight(0.5f).align(Alignment.Bottom))
         }
     }
 }
@@ -209,13 +278,13 @@ private fun Keyboard(keys: Keys, modifier: Modifier) = BoxWithConstraints(modifi
  * so a keystroke never recomposes or re-lays-out the keyboard, and the first frame after the touch already shows it.
  */
 @Composable
-private fun KeyCap(def: KeyDef, keys: Keys, narrow: Boolean, modifier: Modifier) {
+private fun KeyCap(def: KeyDef, keys: Keys, narrow: Boolean, modifier: Modifier, onLayer: () -> Unit = {}) {
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val light = remember { Animatable(0f) }
     val on = (def.mod != null && keys.isOn(def.mod)) || (def.caps && keys.caps)
     val lockedOn = (def.mod != null && def.mod in keys.locked) || (def.caps && keys.caps)
-    val base = if (on) Deck.modOn else if (def.glyph != null || def.small) Deck.keyDim else Deck.key
+    val base = if (on) Deck.modOn else if (def.bare) Color.Transparent else if (def.small || def.layer) Deck.keyDim else Deck.key
     val ink = if (on) Deck.onMod else Deck.ink
     val front = { lerp(ink, Deck.onLamp, light.value) }
     val name = when { def.glyph != null -> def.glyph.name; def.label == " " -> "space"; else -> def.label }
@@ -224,7 +293,7 @@ private fun KeyCap(def: KeyDef, keys: Keys, narrow: Boolean, modifier: Modifier)
             val v = light.value
             val corner = CornerRadius((8 - 3 * v).dp.toPx())
             drawRoundRect(lerp(base, Deck.lamp, v), cornerRadius = corner)
-            drawRoundRect(Brush.verticalGradient(listOf(Deck.edge, Color.Transparent)), cornerRadius = corner, style = Stroke(1.dp.toPx()))
+            if (!def.bare || v > 0f) drawRoundRect(Brush.verticalGradient(listOf(Deck.edge, Color.Transparent)), cornerRadius = corner, style = Stroke(1.dp.toPx()))
         }
         .semantics { contentDescription = name; role = Role.Button }
         .pointerInput(def) {
@@ -234,6 +303,7 @@ private fun KeyCap(def: KeyDef, keys: Keys, narrow: Boolean, modifier: Modifier)
                 when {
                     def.mod != null -> keys.modDown(def.mod)
                     def.caps -> keys.toggleCaps()
+                    def.layer -> onLayer()
                     else -> keys.press(def)
                 }
                 scope.launch(start = CoroutineStart.UNDISPATCHED) { light.snapTo(1f) }
@@ -251,14 +321,15 @@ private fun KeyCap(def: KeyDef, keys: Keys, narrow: Boolean, modifier: Modifier)
             def.upper != null && !def.label[0].isLetter() -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 val shifted = keys.shifted
                 BasicText(def.upper, style = TextStyle(fontSize = 11.sp, lineHeight = 12.sp, fontFamily = Sans), color = { front().copy(alpha = if (shifted) 1f else 0.6f) })
-                BasicText(def.label, style = TextStyle(fontSize = 15.sp, lineHeight = 16.sp, fontFamily = Sans), color = { front().copy(alpha = if (shifted) 0.6f else 1f) })
+                BasicText(def.label, style = TextStyle(fontSize = 16.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium, fontFamily = Sans), color = { front().copy(alpha = if (shifted) 0.6f else 1f) })
             }
             // On the cover screen the long names shrink rather than get cut.
             def.small -> BasicText(if (narrow && def.label == "caps lock") "caps" else def.label, Modifier.align(Alignment.BottomStart).padding(if (narrow) 4.dp else 7.dp, 5.dp),
                 style = TextStyle(fontSize = if (narrow) 9.sp else 11.sp, fontFamily = Sans), maxLines = 1, softWrap = false, color = front)
             def.label == " " -> Unit
-            else -> BasicText(if (keys.shifted && def.label[0].isLetter()) def.label.uppercase() else def.label,
-                style = TextStyle(fontSize = if (def.mod != null) 17.sp else 18.sp, textAlign = TextAlign.Center, fontFamily = Sans), color = front)
+            // Capital letters, as printed on a Mac's keys. What's typed still follows shift and caps lock.
+            else -> BasicText(def.label.uppercase(),
+                style = TextStyle(fontSize = if (def.mod != null || def.label.length > 1) 17.sp else 19.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center, fontFamily = Sans), color = front)
         }
         if (lockedOn) Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(5.dp).clip(CircleShape).background(Deck.lamp))
     }
@@ -445,6 +516,9 @@ private fun DrawScope.draw(glyph: Glyph, color: Color) {
         Glyph.Close -> { drawLine(color, p(7f, 7f), p(17f, 17f), line.width, StrokeCap.Round); drawLine(color, p(17f, 7f), p(7f, 17f), line.width, StrokeCap.Round) }
         Glyph.Fit -> { drawPath(path(4f to 9f, 4f to 4f, 9f to 4f), color, style = line); drawPath(path(15f to 4f, 20f to 4f, 20f to 9f), color, style = line)
             drawPath(path(20f to 15f, 20f to 20f, 15f to 20f), color, style = line); drawPath(path(9f to 20f, 4f to 20f, 4f to 15f), color, style = line) }
+        Glyph.Mic -> { rect(9f, 3.5f, 6f, 11f, 3f, fill = true); drawArc(color, 0f, 180f, false, p(5.5f, 7f), Size(13f * u, 11f * u), style = line); drawLine(color, p(12f, 18f), p(12f, 21f), line.width, StrokeCap.Round) }
+        Glyph.Return -> { drawPath(path(19f to 5f, 19f to 13f, 6f to 13f), color, style = line); drawPath(path(10f to 9f, 6f to 13f, 10f to 17f), color, style = line) }
+        Glyph.More -> { for (x in listOf(6f, 12f, 18f)) drawCircle(color, 1.8f * u, p(x, 12f)) }
         Glyph.Lock -> { rect(5f, 10.5f, 14f, 10f, 2.5f); drawArc(color, 180f, 180f, false, p(8f, 4f), Size(8f * u, 10f * u), style = line); drawCircle(color, 1.3f * u, p(12f, 15.5f)) }
     }
 }
