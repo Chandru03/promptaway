@@ -38,6 +38,7 @@ data class Input(val t: String, val x: Double = 0.0, val y: Double = 0.0, val b:
             "media" -> put("k", s)
             "ack", "got" -> put("c", c)
             "audio" -> put("on", b == 1)
+            "show" -> put("window", c).put("w", x).put("h", y).put("px", k)
         }
     }.toString()
 
@@ -66,7 +67,7 @@ class ScreenLink(private val host: String, private val port: Int, private val to
     fun send(input: Input) { inputs.trySend(input) }
 
     /** Runs until the surface goes away or the connection drops. Returns a message for the person if it ended with a problem. */
-    suspend fun run(surface: Surface, onSize: (Int, Int) -> Unit, onStats: (ScreenStats) -> Unit, onNotice: (String) -> Unit): String? = coroutineScope {
+    suspend fun run(surface: Surface, onSize: (Int, Int) -> Unit, onStats: (ScreenStats) -> Unit, onWords: (JSONObject) -> Unit): String? = coroutineScope {
         val socket = Socket()
         var result: String? = null
         val reader = launch(Dispatchers.IO) {
@@ -76,7 +77,7 @@ class ScreenLink(private val host: String, private val port: Int, private val to
                 socket.soTimeout = 15_000
                 socket.connect(InetSocketAddress(host, port), 8_000)
                 socket.getOutputStream().apply {
-                    write("GET /api/screen?width=$width&acks=2&audio=${if (sound) 1 else 0} HTTP/1.1\r\nHost: $host:$port\r\nAuthorization: Bearer $token\r\n\r\n".toByteArray()); flush()
+                    write("GET /api/screen?width=$width&acks=2&audio=${if (sound) 1 else 0}&windows=1 HTTP/1.1\r\nHost: $host:$port\r\nAuthorization: Bearer $token\r\n\r\n".toByteArray()); flush()
                 }
                 val stream = BufferedInputStream(socket.getInputStream(), 1 shl 16)
                 val head = readHead(stream)
@@ -108,7 +109,7 @@ class ScreenLink(private val host: String, private val port: Int, private val to
                         continue
                     }
                     if (flags == 2) {
-                        runCatching { JSONObject(String(data)).optString("notice") }.getOrNull()?.let { withContext(Dispatchers.Main) { onNotice(it) } }
+                        runCatching { JSONObject(String(data)) }.getOrNull()?.let { withContext(Dispatchers.Main) { onWords(it) } }
                         continue
                     }
                     // It arrived. The Mac paces itself by this, not by when the decoder shows it, which can be a frame later.
@@ -138,7 +139,8 @@ class ScreenLink(private val host: String, private val port: Int, private val to
                                 override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {}
                             }, callbacks)
                             flexible = codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).isFeatureSupported(android.media.MediaCodecInfo.CodecCapabilities.FEATURE_AdaptivePlayback)
-                            most = maxOf(w, width) to maxOf(h, h * maxOf(w, width) / w)
+                            // Also tall enough for a single window that fills the whole picture, so switching needs no restart.
+                            most = maxOf(w, width) to maxOf(h, maxOf(w, width) * 4 / 5)
                             Log.i("Screen", "Decoder changes size by itself: $flexible, up to $most")
                             configure(MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
                                 if (flexible) { setInteger(MediaFormat.KEY_MAX_WIDTH, most.first); setInteger(MediaFormat.KEY_MAX_HEIGHT, most.second) }

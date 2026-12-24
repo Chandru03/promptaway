@@ -5,10 +5,28 @@ final class API {
     private unowned let hub: Hub
     private let webFolder: URL
     private let screen = ScreenShare(), input = InputControl()
+    /// Missing in most test modes, where phones then see an older Mac app.
+    private var one: OneWindow?
+    private var unlockWatcher: NSObjectProtocol?
     private static let types = ["html": "text/html; charset=utf-8", "css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8",
                                 "png": "image/png", "svg": "image/svg+xml", "webmanifest": "application/manifest+json", "ttf": "font/ttf"]
 
-    init(hub: Hub, webFolder: URL) { self.hub = hub; self.webFolder = webFolder; screen.input = input }
+    init(hub: Hub, webFolder: URL) {
+        self.hub = hub; self.webFolder = webFolder; screen.input = input
+        let made = ProcessInfo.processInfo.environment["PROMPTAWAY_SCREEN_TEST"] == "windows" ? TestDesktop() : nil
+        screen.testDesktop = made
+        made?.listen()
+        guard let desktop: Desktop = made ?? (InputControl.testing ? nil : MacDesktop()) else { return }
+        let one = OneWindow(desktop: desktop, folder: hub.store.folder, input: input) { [weak screen] in screen?.show($0) }
+        screen.onPicture = { [weak one] in one?.noticed() }
+        self.one = one
+        unlockWatcher = DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: nil) { [weak screen, weak one] _ in
+            screen?.refresh(); one?.unlocked()
+        }
+    }
+
+    /// Before Promptaway quits.
+    func close() { one?.close() }
 
     func handle(_ request: Request, _ connection: HTTPConnection) {
         guard AccessPolicy.allows(host: request.headers["host"] ?? "") else { return connection.respond(403, json: ["error": "Unknown host"], keepAlive: false) }
@@ -50,7 +68,7 @@ final class API {
                 ScreenShare.ask()
                 return connection.respond(403, json: ["error": "Allow Promptaway to record your Mac’s screen. On the Mac, open System Settings, then Privacy & Security, then Screen & System Audio Recording, switch on Promptaway, and choose Quit & Reopen."])
             }
-            screenStream(connection, width: Int(request.query["width"] ?? "") ?? 1600, acks: request.query["acks"] ?? "", audio: request.query["audio"] == "1")
+            screenStream(connection, width: Int(request.query["width"] ?? "") ?? 1600, acks: request.query["acks"] ?? "", audio: request.query["audio"] == "1", windows: request.query["windows"] == "1")
         case ("GET", "sessions", 3) where parts[2] == "messages":
             hub.messages(parts[1]) { result in self.reply(connection, result.map { ["items": Hub.object($0)] }) }
         case ("GET", "sessions", 3) where parts[2] == "recap":
@@ -90,10 +108,10 @@ final class API {
     }
 
     /// Frames are skipped while the link is slow, and the picture restarts from the next key frame, so it never falls behind.
-    private func screenStream(_ connection: HTTPConnection, width: Int, acks: String, audio: Bool) {
+    private func screenStream(_ connection: HTTPConnection, width: Int, acks: String, audio: Bool, windows: Bool) {
         var key: UUID?, waiting = false
-        let queue = hub.queue, screen = screen
-        connection.startBinary { if let key { screen.remove(key) } }
+        let queue = hub.queue, screen = screen, one = windows ? one : nil
+        connection.startBinary { if let key { screen.remove(key); one?.leave(key) } }
         // The phone's taps and keys come back on the same connection, one line of JSON each.
         var pending = Data(), told = false
         let input = input
@@ -116,6 +134,12 @@ final class API {
                 // A confirmation that a frame was shown. Not input, so it needs no permission.
                 if line.count < 64, line.range(of: Data("\"ack\"".utf8)) != nil {
                     if let key, let row = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any], let c = (row["c"] as? NSNumber)?.uint64Value { screen.ack(key, c) }
+                    continue
+                }
+                // Which window to show. Not input either: seeing a window needs no more than seeing the screen.
+                if let one, let key, line.count < 200, ["\"show\"", "\"windows\""].contains(where: { line.range(of: Data($0.utf8)) != nil }),
+                   let row = (try? JSONSerialization.jsonObject(with: Data(line))) as? [String: Any], ["show", "windows"].contains(row["t"] as? String) {
+                    one.handle(row, from: key)
                     continue
                 }
                 if !input.handle(Data(line)), !told {
@@ -144,11 +168,14 @@ final class API {
             // Only a connection that has stopped moving loses it. The phone's buffer and catch-up keep it in time.
             queue.async { if let connection, !connection.isClosed, connection.backlog < 200 { connection.sendBinary(packet) } }
         }, audio: audio))
+        if let key { one?.join(key) { [weak connection] row in queue.async { if let connection, !connection.isClosed { connection.sendBinary(Self.message(row)) } } } }
     }
 
     /// A message for the person inside the frame stream: flags 2, then JSON.
-    static func notice(_ text: String) -> Data {
-        let json = (try? JSONSerialization.data(withJSONObject: ["notice": text])) ?? Data()
+    static func notice(_ text: String) -> Data { message(["notice": text]) }
+
+    static func message(_ row: [String: Any]) -> Data {
+        let json = (try? JSONSerialization.data(withJSONObject: row)) ?? Data()
         var packet = Data()
         withUnsafeBytes(of: UInt32(json.count + 13).bigEndian) { packet.append(contentsOf: $0) }
         packet.append(2)

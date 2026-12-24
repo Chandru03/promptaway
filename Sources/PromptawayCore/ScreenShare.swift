@@ -5,7 +5,7 @@ import Foundation
 import ScreenCaptureKit
 import VideoToolbox
 
-/// The Mac's main display as H.264 video, for phones that asked to see it.
+/// The Mac's main display, or one window (see `OneWindow`), as H.264 video, for phones that asked to see it.
 /// Capture runs only while someone watches, and macOS sends frames only when the screen changes, so a still screen costs almost nothing.
 ///
 /// Each frame on the wire: 4-byte length of the rest, 1 byte flags (1 = key frame), 8-byte capture time in ms since 1970,
@@ -20,6 +20,9 @@ import VideoToolbox
 /// different things: only arriving says anything about the link, and while something isn't shown yet, a repeat of the same
 /// picture follows to push it out. Older phones only say `ack`, and the repeats keep those from stopping the picture too.
 final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    /// One window instead of the display: the part of the screen to show, in points, and how many pixels wide.
+    /// Only windows of [pid] are in the picture, and not those in [hide]. So menus and dialogs show, and other apps never do.
+    struct Target: Equatable { var id: CGWindowID, pid: pid_t, rect: CGRect, px: Int, hide: Set<CGWindowID> }
     struct Viewer { var send: (Data, Bool) -> Void; var acks = false; var gots = false; var sendAudio: ((Data) -> Void)? = nil; var audio = false }
 
     // The Mac's sound, as Opus. Flags 4 in the frame stream.
@@ -77,11 +80,16 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     /// The size the phone asked for. While a lot moves on a link that can't carry it, frames go out smaller, and once the
     /// screen rests a sharp one follows. Small changes, such as typing, stay sharp.
     private var full = (w: 0, h: 0), movingUntil = 0.0, lastOffer = 0.0
+    private var target: Target?, turn = 0, wanted = 1600, displayID = CGMainDisplayID()
+    /// Called for each picture from macOS.
+    var onPicture: (() -> Void)?
+    var testDesktop: TestDesktop?
     private var clocks: [Int: (clock: Double, real: Double)] = [:]
-    private var sessions: [Int: VTCompressionSession] = [:]      // by width, and a separate one for movement (see `lane`)
+    private var sessions: [Int: VTCompressionSession] = [:]      // by `lane`: the size, and a separate one for movement
     private var lane = 0
     /// The share of the full size used for movement: nearly all of it, less only after the link was truly full, and more again later.
     private static let shares = [0.92, 0.7, 0.5]
+    private static func lane(_ w: Int, _ h: Int, moving: Bool) -> Int { (w * 10_000 + h) * 2 + (moving ? 1 : 0) }
     private var rung = 0, lastRung = 0.0
     private var shrink: VTPixelTransferSession?, pools: [Int: CVPixelBufferPool] = [:]
     private let frames = DispatchQueue(label: "promptaway.screen", qos: .userInteractive)
@@ -254,37 +262,113 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
 
     // MARK: Capture
 
-    private func start(width wanted: Int) {
-        lock.lock(); generation += 1; let mine = generation; lock.unlock()
-        if InputControl.testing { return startTest(width: wanted) }
-        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [self] content, error in
-            guard let display = content?.displays.first(where: { $0.displayID == CGMainDisplayID() }) ?? content?.displays.first else {
-                return log("Screen capture unavailable: \(error?.localizedDescription ?? "no display")")
-            }
+    private func start(width: Int) {
+        lock.lock(); generation += 1; let mine = generation; wanted = min(max(640, width), 2560) & ~1; lock.unlock()
+        if InputControl.testing { return startTest() }
+        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { [self] content, error in
             lock.lock(); defer { lock.unlock() }
             guard mine == generation, !viewers.isEmpty, stream == nil else { return }
-            let w = min(max(640, wanted), 2560) & ~1
-            let h = Int((Double(w) * Double(display.height) / Double(display.width)).rounded()) & ~1
-            let config = SCStreamConfiguration()
-            config.width = w
-            config.height = h
-            config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(Self.fastest))
-            config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-            config.showsCursor = true
-            config.queueDepth = 5                 // two are kept: the newest, and the one last sent
-            config.capturesAudio = true
-            config.sampleRate = Int(OpusEncoder.rate)
-            config.channelCount = OpusEncoder.channels
-            config.excludesCurrentProcessAudio = true
-            let stream = SCStream(filter: SCContentFilter(display: display, excludingWindows: []), configuration: config, delegate: self)
+            guard let content, let shot = shot(content) else { return log("Screen capture unavailable: \(error?.localizedDescription ?? "no display")") }
+            let stream = SCStream(filter: shot.filter, configuration: shot.config, delegate: self)
             do { try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: frames) } catch { return log("Screen capture failed: \(error)") }
             do { try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: sound) } catch { log("Sound capture failed: \(error)") }
-            guard let session = makeSession(width: w, height: h) else { return log("Video encoder unavailable") }
-            self.stream = stream; self.session = session; width = w; height = h; forceKey = true
-            sessions = [w * 2: session]; lane = w * 2; full = (w, h); movingUntil = 0; clocks = [:]; bitRate = Self.first; lastCut = 0; rung = 0
+            bitRate = Self.first; lastCut = 0; rung = 0; clocks = [:]
+            guard resize(shot.config.width, shot.config.height) else { return log("Video encoder unavailable") }
+            self.stream = stream
             stream.startCapture { error in if let error { log("Screen capture didn't start: \(error.localizedDescription)") } }
         }
     }
+
+    /// What to capture for the current target. Call with the lock held.
+    private func shot(_ content: SCShareableContent) -> (filter: SCContentFilter, config: SCStreamConfiguration)? {
+        let place = target.map { MacDesktop.displayID(for: $0.rect) } ?? CGMainDisplayID()
+        guard let display = content.displays.first(where: { $0.displayID == place }) ?? content.displays.first else { return nil }
+        displayID = display.displayID
+        guard let target else {
+            return (SCContentFilter(display: display, excludingWindows: []), configuration(wanted, Int((Double(wanted) * Double(display.height) / Double(display.width)).rounded()) & ~1))
+        }
+        let filter = SCContentFilter(display: display, including: content.applications.filter { $0.processID == target.pid },
+                                     exceptingWindows: content.windows.filter { target.hide.contains($0.windowID) })
+        filter.includeMenuBar = false
+        return (filter, configuration(target))
+    }
+
+    private func configuration(_ w: Int, _ h: Int) -> SCStreamConfiguration {
+        let config = SCStreamConfiguration()
+        config.width = w
+        config.height = h
+        config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(Self.fastest))
+        config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        config.showsCursor = true
+        config.queueDepth = 5                 // two are kept: the newest, and the one last sent
+        config.capturesAudio = true
+        config.sampleRate = Int(OpusEncoder.rate)
+        config.channelCount = OpusEncoder.channels
+        config.excludesCurrentProcessAudio = true
+        return config
+    }
+
+    private func configuration(_ target: Target) -> SCStreamConfiguration {
+        let size = Self.pixels(target), config = configuration(size.w, size.h), display = CGDisplayBounds(displayID)
+        config.sourceRect = target.rect.offsetBy(dx: -display.minX, dy: -display.minY)
+        return config
+    }
+
+    static func pixels(_ target: Target) -> (w: Int, h: Int) {
+        let w = min(max(320, target.px), 2560) & ~1
+        return (w, max(2, Int((Double(w) * target.rect.height / target.rect.width).rounded()) & ~1))
+    }
+
+    /// Another window, or nil for the whole screen again. The connection, the sound and the pacing carry on. Only the picture changes.
+    func show(_ new: Target?) {
+        lock.lock()
+        let old = target
+        guard new != old else { return lock.unlock() }
+        target = new; turn += 1
+        let mine = turn
+        if InputControl.testing {
+            if testTimer != nil { let size = testSize(); _ = resize(size.w, size.h) }
+            return lock.unlock()
+        }
+        guard let stream else { return lock.unlock() }          // not started yet, and then it starts with this
+        if let new, let old, new.id == old.id, new.hide == old.hide, MacDesktop.displayID(for: new.rect) == displayID {
+            // It moved or changed its size, or a menu sticks out.
+            let config = configuration(new)
+            if (config.width, config.height) != full { _ = resize(config.width, config.height) }
+            lock.unlock()
+            return stream.updateConfiguration(config) { error in if let error { log("The picture couldn't follow the window: \(error.localizedDescription)") } }
+        }
+        lock.unlock()
+        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { [self] content, error in
+            lock.lock()
+            guard mine == turn, self.stream === stream, let content, let shot = shot(content), resize(shot.config.width, shot.config.height) else { return lock.unlock() }
+            lock.unlock()
+            // What to show first, then which part. So nothing of another app is ever in the picture of a window. Pictures of the old size are dropped.
+            stream.updateContentFilter(shot.filter) { error in
+                if let error { log("The picture couldn't change: \(error.localizedDescription)") }
+                stream.updateConfiguration(shot.config) { error in if let error { log("The picture couldn't change: \(error.localizedDescription)") } }
+            }
+        }
+    }
+
+    /// Asks macOS for the same picture again, after the Mac was unlocked.
+    func refresh() {
+        lock.lock(); let now = target; target = nil; lock.unlock()
+        if let now { show(now) }
+    }
+
+    /// Gets ready for pictures of another size, or of something else. Call with the lock held.
+    private func resize(_ w: Int, _ h: Int) -> Bool {
+        last = nil; lastSent = nil; movingUntil = 0; forceKey = true; waiting = false
+        if session != nil, full == (w, h), lane == Self.lane(w, h, moving: false) { return true }
+        guard let made = makeSession(width: w, height: h) else { return false }
+        let old = Array(sessions.values)
+        session = made; width = w; height = h; full = (w, h); lane = Self.lane(w, h, moving: false); sessions = [lane: made]; pools = [:]
+        frames.async { old.forEach(Self.end) }
+        return true
+    }
+
+    private static func end(_ session: VTCompressionSession) { VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid); VTCompressionSessionInvalidate(session) }
 
     private func stop() {
         lock.lock()
@@ -294,7 +378,7 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         testTimer?.cancel(); testTimer = nil
         lock.unlock()
         stream?.stopCapture { _ in }
-        frames.async { for session in old { VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid); VTCompressionSessionInvalidate(session) } }
+        frames.async { old.forEach(Self.end) }
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
@@ -309,11 +393,14 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
               (info[.status] as? Int).flatMap(SCFrameStatus.init) == .complete,
               let buffer = CMSampleBufferGetImageBuffer(sample) else { return }
         offer(buffer)
+        onPicture?()
     }
 
     /// A new screen: sent now if there's room, otherwise kept until a phone confirms a frame.
     private func offer(_ buffer: CVPixelBuffer) {
         lock.lock()
+        // From before the picture changed to something else.
+        guard (CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer)) == full else { return lock.unlock() }
         last = buffer
         lastOffer = Date().timeIntervalSince1970
         let room = roomLocked()
@@ -325,22 +412,28 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     private func resend() { lock.lock(); let buffer = last; lock.unlock(); if let buffer { encode(buffer) } }
 
     /// A made-up screen with the pointer drawn on it, so tests never capture the real one.
-    private func startTest(width wanted: Int) {
-        let w = min(max(640, wanted), 2560) & ~1, h = (w * 956 / 1470) & ~1
+    private func startTest() {
         lock.lock(); defer { lock.unlock() }
-        guard let session = makeSession(width: w, height: h) else { return }
-        self.session = session; width = w; height = h; forceKey = true
-        sessions = [w * 2: session]; lane = w * 2; full = (w, h); movingUntil = 0; clocks = [:]; bitRate = Self.first; lastCut = 0; rung = 0
+        bitRate = Self.first; lastCut = 0; rung = 0; clocks = [:]
+        let size = testSize()
+        guard resize(size.w, size.h) else { return }
         let timer = DispatchSource.makeTimerSource(queue: frames)
         timer.schedule(deadline: .now(), repeating: ProcessInfo.processInfo.environment["PROMPTAWAY_SCREEN_TEST"] != "1" ? 1.0 / 60 : 0.1)
         timer.setEventHandler { [weak self] in
-            self?.drawTest(w, h)
+            guard let self else { return }
+            self.lock.lock(); let size = self.full, target = self.target; self.lock.unlock()
+            self.drawTest(size.w, size.h, target)
         }
         timer.resume()
         testTimer = timer
     }
 
-    private func drawTest(_ w: Int, _ h: Int) {
+    private func testSize() -> (w: Int, h: Int) { target.map(Self.pixels) ?? (wanted, (wanted * 956 / 1470) & ~1) }
+
+    private var testDrawn: (target: Target?, pointer: CGPoint, key: Int)?
+
+    private func drawTest(_ w: Int, _ h: Int, _ target: Target?) {
+        if let testDesktop { return drawDesktop(testDesktop, w, h, target) }
         var buffer: CVPixelBuffer?
         guard CVPixelBufferCreate(nil, w, h, kCVPixelFormatType_32BGRA, [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer) == kCVReturnSuccess, let buffer else { return }
         CVPixelBufferLockBaseAddress(buffer, [])
@@ -386,6 +479,25 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         else if environment["PROMPTAWAY_SCREEN_BURSTS"] != "1" || Int(Date().timeIntervalSince1970) % 12 < 2 { offer(buffer) }
         let samples = environment["PROMPTAWAY_SCREEN_TEST"] != "1" ? 800 : 4_800    // one frame's worth
         sound.async { self.play { encoder, emit in encoder.addTone(samples, phase: &self.tone, emit: emit) } }
+    }
+
+    /// The made-up desktop. Like macOS, it gives a picture only when something changed.
+    private func drawDesktop(_ desktop: TestDesktop, _ w: Int, _ h: Int, _ target: Target?) {
+        sound.async { self.play { encoder, emit in encoder.addTone(800, phase: &self.tone, emit: emit) } }
+        let pointer = input?.testPoint ?? .zero, key = desktop.windows().map { "\($0)" }.joined().hashValue
+        lock.lock(); let fresh = last == nil; lock.unlock()
+        if !fresh, !TestDesktop.moving, let drawn = testDrawn, drawn.target == target, drawn.pointer == pointer, drawn.key == key { return }
+        testDrawn = (target, pointer, key)
+        var made: CVPixelBuffer?
+        guard CVPixelBufferCreate(nil, w, h, kCVPixelFormatType_32BGRA, [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &made) == kCVReturnSuccess, let buffer = made else { return }
+        CVPixelBufferLockBaseAddress(buffer, [])
+        if let context = CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: w, height: h, bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
+                                   space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) {
+            desktop.draw(context, w, h, target, pointer: pointer)
+        }
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+        offer(buffer)
+        onPicture?()
     }
 
     // MARK: Encoding
@@ -455,13 +567,14 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
 
     /// Makes [buffer] smaller on the graphics hardware. Runs on `frames`.
     private func shrunk(_ buffer: CVPixelBuffer, _ w: Int, _ h: Int) -> CVPixelBuffer? {
+        let size = w * 10_000 + h
         if shrink == nil { VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &shrink) }
-        if pools[w] == nil {
+        if pools[size] == nil {
             let kind: [CFString: Any] = [kCVPixelBufferWidthKey: w, kCVPixelBufferHeightKey: h, kCVPixelBufferPixelFormatTypeKey: CVPixelBufferGetPixelFormatType(buffer), kCVPixelBufferIOSurfacePropertiesKey: [:]]
-            CVPixelBufferPoolCreate(nil, nil, kind as CFDictionary, &pools[w])
+            CVPixelBufferPoolCreate(nil, nil, kind as CFDictionary, &pools[size])
         }
         var small: CVPixelBuffer?
-        guard let shrink, let pool = pools[w], CVPixelBufferPoolCreatePixelBuffer(nil, pool, &small) == kCVReturnSuccess, let small,
+        guard let shrink, let pool = pools[size], CVPixelBufferPoolCreatePixelBuffer(nil, pool, &small) == kCVReturnSuccess, let small,
               VTPixelTransferSessionTransferImage(shrink, from: buffer, to: small) == noErr else { return nil }
         return small
     }
@@ -484,7 +597,7 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         if bw != full.w { if let small = shrunk(picture, bw, bh) { buffer = small } }
         let aw = CVPixelBufferGetWidth(buffer), ah = CVPixelBufferGetHeight(buffer)
         // Movement has its own encoder. One that has rested has bits saved up, and would spend them on a single huge frame.
-        let wanted = aw * 2 + (wish.moving ? 1 : 0)
+        let wanted = Self.lane(aw, ah, moving: wish.moving)
         if wanted != lane, let next = sessions[wanted] ?? makeSession(width: aw, height: ah) {
             switched = true
             sessions[wanted] = next; lane = wanted; session = next; width = aw; height = ah; forceKey = true

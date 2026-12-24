@@ -496,4 +496,49 @@ class LogicTest {
             assertTrue("short enough for the Mac to read it as a confirmation", line.length < 64)
         }
     }
+
+    // One window of the Mac
+
+    private val windowsRow = """{"apps":[{"id":"code","name":"VS Code","windows":[{"id":11,"title":"weather-app","detail":"forecast.ts"},{"id":13,"title":"recipes","detail":"","state":"Minimised"}]},
+        {"id":"chrome","name":"Chrome","windows":[{"id":21,"title":"News","detail":""}]}],"view":{"window":0}}"""
+    private fun picker(sent: MutableList<Input>) = WindowPicker().apply { send = { sent += it }; resized(PictureArea(932, 352, 2184)); connecting() }
+
+    @Test fun oneWindowOpensAtOnceAndSeveralAreListed() {
+        val sent = mutableListOf<Input>(); val p = picker(sent)
+        assertNull(p.apps)
+        p.heard(JSONObject(windowsRow))
+        p.tap("chrome"); assertEquals("windows", sent.last().t)
+        p.heard(JSONObject(windowsRow))
+        JSONObject(sent.last().json()).let { assertEquals("show", it.getString("t")); assertEquals(listOf(21, 932, 352, 2184), listOf("window", "w", "h", "px").map(it::getInt)) }
+        assertNull(p.list)
+        p.heard(JSONObject("""{"view":{"window":21,"app":"chrome","title":"News","detail":""}}"""))
+        assertEquals("News", p.view.title); assertNull(p.opening)
+        p.tap("code"); p.heard(JSONObject(windowsRow.replace("\"window\":0", "\"window\":21")))
+        assertEquals(listOf("weather-app", "recipes"), p.list?.windows?.map { it.title }); assertEquals("Minimised", p.list?.windows?.last()?.state)
+        p.choose(p.list!!.windows[0]); assertNull(p.list); assertEquals(11L, sent.last().c)
+        p.whole(); assertEquals(0L, sent.last().c)
+    }
+
+    @Test fun theChosenWindowComesBackAfterADroppedConnection() {
+        val sent = mutableListOf<Input>(); val p = picker(sent)
+        p.heard(JSONObject(windowsRow)); p.choose(MacWindow(11, "weather-app")); p.heard(JSONObject("""{"view":{"window":11,"app":"code","title":"weather-app"}}"""))
+        p.connecting(); sent.clear()
+        p.heard(JSONObject(windowsRow)); assertEquals(listOf(11L), sent.map { it.c })
+        // Folding while it's shown gives it a new shape. The same shape again asks for nothing.
+        p.heard(JSONObject("""{"view":{"window":11,"app":"code","title":"weather-app"}}""")); sent.clear()
+        p.resized(PictureArea(475, 375, 1080)); p.resized(PictureArea(475, 375, 1080)); assertEquals(1, sent.size)
+        p.forget(); p.heard(JSONObject(windowsRow)); assertEquals(1, sent.size)
+    }
+
+    @Test fun theMacsReasonsAreShown() {
+        val sent = mutableListOf<Input>(); val p = picker(sent)
+        p.heard(JSONObject(windowsRow)); p.tap("chrome")
+        p.heard(JSONObject("""{"apps":[{"id":"chrome","name":"Chrome","windows":[],"note":"Chrome isn’t open on your Mac."}]}"""))
+        assertEquals("Chrome isn’t open on your Mac.", p.note); assertNull(p.list)
+        p.heard(JSONObject("""{"view":{"window":11,"app":"code","title":"a","problem":"That window was closed on your Mac.","again":false}}"""))
+        assertEquals("That window was closed on your Mac.", p.view.problem); assertFalse(p.view.again)
+        sent.clear(); p.resized(PictureArea(475, 375, 1080)); assertTrue(sent.isEmpty())
+        // An older Mac app says nothing about windows, so nothing is offered and nothing is sent.
+        val old = picker(sent); old.resized(PictureArea(100, 100, 400)); assertNull(old.apps); assertTrue(sent.isEmpty())
+    }
 }

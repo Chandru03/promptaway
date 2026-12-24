@@ -19,7 +19,7 @@ The Mac's QR code holds `http://<address>:4587/pair#pair=<code>`. A code works o
 | `GET /api/state` | | The state object below |
 | `GET /api/events?session=<id>` | | Server-sent events. `session` is optional. |
 | `GET /api/events?quiet=1` | | For a phone whose app is closed. See Events. |
-| `GET /api/screen?width=<px>&acks=1` | | The Mac's screen as H.264, with taps and keys sent back on the same connection. See below. |
+| `GET /api/screen?width=<px>&acks=2&audio=1&windows=1` | | The Mac's screen, or one window, as H.264, with taps and keys sent back on the same connection. See below. |
 | `POST /api/unlock` | `{"password"}` | `{"ok": true}`. Types the password at the Mac's lock screen and presses Return. Only through Tailscale or from the Mac itself, only while the screen is locked (`409` otherwise), at most 5 times a minute. Never stored. |
 | `GET /api/sessions/<id>/messages` | | `{"items": [...]}`, the most recent 80 |
 | `GET /api/sessions/<id>/recap` | | `{"recap"}`: what the last finished run did. `409` while it works, or if the Mac app didn't see it finish. See Recap. |
@@ -76,6 +76,18 @@ Open the event stream first and load messages after its first event. That way no
 - **Down:** frames, each a 4-byte length, 1 byte flags (1 key frame, 2 notice as JSON), 8-byte capture time in ms, 2-byte width and height, then H.264 in Annex B. Key frames carry SPS and PPS. Big-endian.
 - **Sound:** with `audio=1`, flags 4 carry one Opus packet each, 20 ms of 48 kHz stereo at 128 kbit/s, using the standard 312 samples of delay. Send `{"t":"audio","on":false}` to stop it. The Mac doesn't drop sound to make room for video, so a player should buffer about 100 ms to ride out the network, as Android's `SoundBuffer` does.
 - **Up:** one line of JSON per action, as described in `Sources/PromptawayCore/InputControl.swift`. With `acks=2`, send `{"t":"got","c":<capture time>}` as soon as a frame arrives and `{"t":"ack","c":<capture time>}` when it's shown. The Mac sends a new frame only while few are on their way, and repeats the last picture until it's shown. `acks=1` is for older apps that only send `ack`. Never skip a frame: each builds on the one before. The size can change with any key frame: on a slow link frames are smaller while a lot moves.
+
+### One window
+VS Code or Chrome alone, given the shape of the phone's picture so its text is large. Add `windows=1` to the request. A Mac app that can do it answers right after connecting. If it says nothing about `apps`, it's an older one: offer no choice, and send none of this.
+- **Down,** as JSON with flags 2, any of these together:
+  - `apps[]`: `id`, `name`, `windows[]` and `note` (why there are none). Windows have `id`, `title`, `detail` and `state`, which says why one can't be seen on the Mac right now, such as `Minimised`. It can still be chosen.
+  - `view`: what the picture shows. `window` 0 is the whole screen. Otherwise also `app`, `title`, `detail`, and `problem` when the window can't be seen any more. Show the problem as it is, in place of the picture. With `again`, sending `show` for the same window may bring it back.
+  - `notice`: a sentence for the person, for example when a window couldn't be shown. Nothing changed then, unless `view` says so.
+- **Up:**
+  - `{"t":"windows"}` asks for `apps` again. Do it when the person taps an app. With one window, show it straight away.
+  - `{"t":"show","window":<id>,"w":<width>,"h":<height>,"px":<pixels>}` shows one. `w` and `h` are the room for the picture in the phone's own points, and `px` is its width in pixels. Send it again when that room changes, such as after folding, but not when the phone's keyboard opens. `{"t":"show","window":0}` goes back to the whole screen.
+
+Taps count from 0 to 1 across the picture, whatever it shows. All phones that watch share one picture, and the newest choice counts. The Mac puts the window back as it was on `show` 0, when another is chosen, and 4 seconds after the phone is gone, so ask for the window again after reconnecting. While one window shows, only its app is heard. Titles can be private: show them, but don't store them or put them in a log.
 
 ## Setup
 The Mac writes the names, and offers only what this session's own Claude has. Never keep a list of models in an app.

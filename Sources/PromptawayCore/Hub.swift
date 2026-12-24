@@ -62,7 +62,7 @@ public final class Hub: @unchecked Sendable {
     private var listing = false, listAgain = false, lastListed = Date.distantPast, listScheduled = false
     private var publishScheduled = false, draftScheduled = false
     private var lastSent: MacState?
-    private var screenLocked = InputControl.testing || Hub.isScreenLocked()
+    private var screenLocked = InputControl.testing ? ProcessInfo.processInfo.environment["PROMPTAWAY_SCREEN_TEST"] != "windows" : Hub.isScreenLocked()
     private var lockWatchers: [NSObjectProtocol] = []
     private var someoneLooks: Bool { listeners.values.contains { !$0.quiet } }
 
@@ -120,6 +120,7 @@ public final class Hub: @unchecked Sendable {
             runners.values.forEach { $0.finish() }
             shared.values.forEach { $0.leave() }
             server?.stop()
+            api?.close()
             awake.set(false)
             store.save()
         }
@@ -140,8 +141,11 @@ public final class Hub: @unchecked Sendable {
         publish()
     }
 
+    private var api: API?
+
     private func startServer() {
-        let api = API(hub: self, webFolder: webFolder)
+        let api = api ?? API(hub: self, webFolder: webFolder)
+        self.api = api
         let server = HTTPServer(port: port, queue: queue, admit: { [weak self] local, remote in
             guard let self else { return false }
             return AccessPolicy.allows(local: local, remote: remote, tailscale: self.addresses.tailscale, localNetwork: self.store.state.allowLocalNetwork)
