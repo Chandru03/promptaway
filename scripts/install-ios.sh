@@ -18,7 +18,7 @@ PY
 fi
 [ -n "$DEVICE" ] || { echo "No iPhone found. Connect it with a cable, unlock it and tap Trust."; exit 1; }
 OUT=dist/ios
-xcodebuild -project ios/Promptaway.xcodeproj -scheme Promptaway -configuration "$CONFIG" -destination "generic/platform=iOS" -derivedDataPath "$OUT" \
+xcodebuild -project ios-app/Promptaway.xcodeproj -scheme Promptaway -configuration "$CONFIG" -destination "generic/platform=iOS" -derivedDataPath "$OUT" \
   -allowProvisioningUpdates DEVELOPMENT_TEAM="$TEAM" -quiet build
 APP="$OUT/Build/Products/$CONFIG-iphoneos/Promptaway.app"
 LOG=$(mktemp); trap 'rm -f "$LOG"' EXIT

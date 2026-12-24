@@ -303,8 +303,8 @@ check("helpers run along, but aren't mixed up with sessions", crabs(0, 1, helper
 check("who needs you comes first", crabs(1, 0) == .need && crabs(1, 3, 1, 1) == .need)
 check("work goes on beside others that ended", crabs(0, 2, 1, 1) == .chase)
 check("all over, in pictures", crabs(0, 0, 1) == .done && crabs(0, 0, 1, 1) == .error && crabs(0, 0, 1, 0, 1) == .done && crabs(0, 0, 0, 0, 1) == .rest)
-let plists = ["ios/Info.plist", "ios/Live/Info.plist"].map { (try? String(contentsOfFile: $0, encoding: .utf8)) ?? "" }
-check("every scene has its film, and the app and the widgets both load it", Film.Scene.allCases.allSatisfy { scene in FileManager.default.fileExists(atPath: "ios/Shared/Crabs/pinch-\(scene.rawValue).ttc") && plists.allSatisfy { $0.contains("pinch-\(scene.rawValue).ttc") } })
+let plists = ["ios-app/Info.plist", "ios-app/Live/Info.plist"].map { (try? String(contentsOfFile: $0, encoding: .utf8)) ?? "" }
+check("every scene has its film, and the app and the widgets both load it", Film.Scene.allCases.allSatisfy { scene in FileManager.default.fileExists(atPath: "ios-app/Shared/Crabs/pinch-\(scene.rawValue).ttc") && plists.allSatisfy { $0.contains("pinch-\(scene.rawValue).ttc") } })
 let board = Live.board(Wire.state(["sessions": [runs("a", "working", ["workingSince": 50.0]), runs("b", "idle", ["outcome": "done"])]]).sessions)
 check("the widgets count and name nobody", board.hidden == "An agent is working" && board.scene == "run" && board.active && board.since == 50)
 check("nobody at work", Live.board([]).scene == "rest" && !Live.board([]).active && Live.board([]).looksLike(Board()))

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Draws Pinch, our own crab, for the iPhone: in the Dynamic Island, on the Lock Screen, in the widgets and around the island inside the app.
-Needs Pillow and fonttools. Writes ios/Shared/Crabs. With --look <folder> it only makes one moving picture (GIF) and one overview per scene.
+Needs Pillow and fonttools. Writes ios-app/Shared/Crabs. With --look <folder> it only makes one moving picture (GIF) and one overview per scene.
 
 iOS lets nothing move by itself in a widget or Live Activity, except a running time. So every picture is a letter of a font, and a time shown in that font
 is a film. One time changes once a second. For more pictures a second, several run a little apart and each is seen only for its moment: see Film.swift.
@@ -14,7 +14,7 @@ from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTCollection, TTFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT = os.path.join(ROOT, "ios/Shared/Crabs")
+OUT = os.path.join(ROOT, "ios-app/Shared/Crabs")
 WIDE, HIGH, FLOOR = 170, 22, 21
 RATE, LOOP = 8, 12                 # pictures a second, and seconds until it starts again. LOOP is even and divides 60.
 FRAMES, UNIT, SPACE = RATE * LOOP, 40, 2     # UNIT: a dot in the font's own measure. SPACE: dots left free before each picture, so that the minutes beside it never show.

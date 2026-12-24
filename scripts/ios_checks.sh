@@ -4,9 +4,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 WORK=$(mktemp -d); SERVER=; WINDOWS=
 trap '[ -n "$SERVER" ] && kill "$SERVER" $WINDOWS 2>/dev/null; rm -rf "$WORK"' EXIT
-A=ios/Promptaway
+A=ios-app/Promptaway
 swift build --product PromptawayChecks >/dev/null & BUILD=$!       # both compile at once
-swiftc -swift-version 5 -o "$WORK/ios-checks" "$A"/{Models,PairLink,Markdown,Conversation,Attach,MacApi,Remote,Player,Live,Lap}.swift ios/Shared/{LiveNote,Film}.swift ios/Checks/main.swift
+swiftc -swift-version 5 -o "$WORK/ios-checks" "$A"/{Models,PairLink,Markdown,Conversation,Attach,MacApi,Remote,Player,Live,Lap}.swift ios-app/Shared/{LiveNote,Film}.swift ios-app/Checks/main.swift
 wait $BUILD
 PORT=4594; OTHER=4592
 # The second one has a made-up desktop with windows of VS Code and Chrome.

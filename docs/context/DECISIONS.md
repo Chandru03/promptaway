@@ -4,6 +4,7 @@ Newest first. Edit an entry if it changes, and say why.
 
 | Decision | Why |
 |---|---|
+| The iPhone app's folder is `ios-app/`, and `ios-app` was merged into `main` with all its commits | Hariharan asked for both on 2026-12-25. A hyphen, because spaces break build scripts. No squash, so each person's commits keep their name. The folder and the old branch share a name, so use `git switch ios-app` for the branch and `git log ios-app --` in commands that could mean either. |
 | iPhone: black and white, with one solid block on a screen for whatever needs the person | Hariharan asked for a black and white, modern and intuitive design, for the iPhone first. Without colour, solid against outline carries the meaning that lamp yellow had. The block turns its colours around (`inverted`), so its buttons and fields follow by themselves. The other apps keep dusk and lamp until that's decided, so the brand differs for now, also the icon. |
 | iPhone: errors have a warning sign and words instead of red | Follows from black and white, and also works for people who can't tell red apart. |
 | iPhone: the four panes of the icon are the status of a session | All solid needs you, one solid pane that goes round is working, faint is quiet. It replaces dots and squares in three colours. |

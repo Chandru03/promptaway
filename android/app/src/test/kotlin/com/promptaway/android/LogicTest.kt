@@ -400,7 +400,7 @@ class LogicTest {
         assertEquals(-1000, sample(negative, 0))
     }
 
-    // The same checks as ios/Checks/main.swift, so both phones behave alike.
+    // The same checks as ios-app/Checks/main.swift, so both phones behave alike.
 
     private fun at(n: Int) = Item("$n", "assistant", "m$n", time = "2026-01-01T00:%02d:00.000Z".format(n))
     private fun ids(talk: Conversation) = talk.rows.map { it.key }

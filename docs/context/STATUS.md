@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-25. Mac app, first Android app and first iPhone app, all 0.1.0. `ios-app` holds everything, also Chandru's `live-polish` branch (merged on 2026-12-24). The iPhone app has all of Android's features, and a new black and white design. Android, the Mac app and the phone page still have the old colours. Android and the phone page still lack files, away mode and Mac health.
+Updated 2026-12-25. Mac app, first Android app and first iPhone app, all 0.1.0. `main` holds everything since 2026-12-25: the `ios-app` branch was merged into it, with Chandru's `android-app`, `done-and-live` and `live-polish` inside. Start new branches from `main`. The iPhone app's folder is now `ios-app/` (it was `ios/`). The iPhone app has all of Android's features, and a new black and white design. Android, the Mac app and the phone page still have the old colours. Android and the phone page still lack files, away mode and Mac health.
 
 ## Works and was tested
 - Mac app: menu bar, main window, login item, restart after a crash
