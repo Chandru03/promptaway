@@ -245,10 +245,24 @@ let listing = #"[{"sessionId":"4B2D7C1E-0000-4000-8000-000000000001","cwd":"/a",
 check("listing keeps valid rows only", ClaudeCLI.parseList(Data(listing.utf8))?.map(\.pid) == [7])
 check("bad listing is an error, not an empty list", ClaudeCLI.parseList(Data("oops".utf8)) == nil)
 let old = URL(fileURLWithPath: "/old/claude"), new = URL(fileURLWithPath: "/new/claude")
-check("an old copy that can't list is skipped", ClaudeCLI.choose([old, new]) { $0 == new } == (new, false))
-check("the first copy that works wins", ClaudeCLI.choose([old, new]) { _ in true } == (old, false))
-check("only old copies are reported", ClaudeCLI.choose([old, new]) { _ in false } == (old, true))
-check("no copy isn't called old", ClaudeCLI.choose([]) { _ in true } == (nil, false))
+let numbers: [URL: [Int]] = [old: [2, 1, 119], new: [2, 1, 274]]
+func ranked(_ copies: [URL], _ lists: (URL) -> Bool) -> [URL] { ClaudeCLI.rank(copies, version: { numbers[$0] ?? [] }, lists: lists).copies }
+check("the newest copy wins, wherever it is", ranked([old, new]) { _ in true } == [new, old] && ranked([new, old]) { _ in true } == [new, old])
+check("a copy that can't list is skipped, even if it's newer", ranked([old, new]) { $0 == old } == [old])
+check("equal versions keep the terminal's order", ClaudeCLI.rank([old, new], version: { _ in [2, 1, 9] }, lists: { _ in true }).copies == [old, new])
+check("only old copies are reported", ClaudeCLI.rank([old, new], version: { numbers[$0] ?? [] }, lists: { _ in false }) == ([old], true))
+check("no copy isn't called old", ClaudeCLI.rank([], version: { _ in [] }, lists: { _ in true }) == ([], false))
+let someHome = FileManager.default.temporaryDirectory.appendingPathComponent("pa-editors-\(UUID().uuidString)")
+func extensionCopy(_ version: String) -> URL { someHome.appendingPathComponent(".vscode/extensions/anthropic.claude-code-\(version)-darwin-arm64/resources/native-binary/claude") }
+for version in ["2.1.99", "2.1.357"] {
+    try? FileManager.default.createDirectory(at: extensionCopy(version).deletingLastPathComponent(), withIntermediateDirectories: true)
+    FileManager.default.createFile(atPath: extensionCopy(version).path, contents: Data(), attributes: [.posixPermissions: 0o755])
+}
+check("the newest extension's copy is found", ClaudeCLI.inEditors(home: someHome).map(\.path) == [extensionCopy("2.1.357").path])
+try? FileManager.default.removeItem(at: extensionCopy("2.1.357"))
+check("and another one once an update removed it", ClaudeCLI.inEditors(home: someHome).map(\.path) == [extensionCopy("2.1.99").path])
+try? FileManager.default.removeItem(at: someHome)
+check("versions compare as numbers", ClaudeCLI.version("2.1.99 (Claude Code)").lexicographicallyPrecedes(ClaudeCLI.version("anthropic.claude-code-2.1.357-darwin-arm64")) && ClaudeCLI.version("none") == [])
 
 // Saved state
 let store = Store(folder: folder)

@@ -21,7 +21,8 @@ Facts that took effort to learn. Checked on 2026-12-23 with Claude Code 2.1.312 
 - Conversations are at `~/.claude/projects/<folder>/<session id>.jsonl`. The format is internal. One real file was 1.6 GB, and most bytes are records we don't need. Skip rows with `isMeta`, `isSidechain`, or an `origin.kind` other than `human`.
 - A conversation file holds its titles in `custom-title` and `ai-title` rows (the newest counts), and `entrypoint` says what started it: `claude-vscode`, `cli` or `sdk-…`. The first and last few hundred KB are enough.
 - Saved messages can reach us before the last live text for the same message, so the phone must drop late live text.
-- A Mac can have several copies of `claude`. Hariharan's had a forgotten 2.1.119 in `~/.local/bin` beside 2.1.274 from npm. The old one has no `agents --json`, so the app showed no sessions at all. We now follow the terminal's order and take the first copy that can list sessions.
+- A Mac can have several copies of `claude`. Hariharan's had a forgotten 2.1.119 in `~/.local/bin` beside 2.1.274 from npm. The old one has no `agents --json`, so the app showed no sessions at all. We take the newest copy that can list sessions.
+- VS Code's extension brings its own `claude`, often newer than the terminal's: 2.1.357 with Opus 5.6 and Sonnet 5.6, beside 2.1.312 without them on Chandru's Mac, where automatic updates are off. VS Code removes the old one when it updates.
 - Apps opened from Finder get a bare `PATH`. We ask the login shell for the real one.
 
 ## Sharing a session with VS Code (tested with extension 2.1.357)
