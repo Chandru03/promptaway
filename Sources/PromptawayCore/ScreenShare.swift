@@ -10,9 +10,10 @@ import VideoToolbox
 /// Each frame on the wire: 4-byte length of the rest, 1 byte flags (1 = key frame), 8-byte capture time in ms since 1970,
 /// 2-byte width, 2-byte height, then Annex B NAL units. Key frames start with the SPS and PPS. All numbers are big-endian.
 ///
-/// Pacing: a phone that confirms each frame it has shown (`acks`) is sent a new frame only while few are on their way,
-/// so frames never wait in a queue somewhere. How many may be on their way follows the shortest round trip seen,
-/// and the bit rate follows how often frames had to wait. Phones that don't confirm get every frame.
+/// Pacing: a phone that confirms each frame it has shown (`acks`) is sent a new frame only while little is on its way,
+/// so frames never wait in a queue somewhere. What may be on its way follows the shortest round trip seen and the bit rate.
+/// The bit rate drops at once when round trips grow, which means a queue is forming, as on a Tailscale relay,
+/// and rises gently while they stay short. Phones that don't confirm get every frame.
 final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     struct Viewer { var send: (Data, Bool) -> Void; var acks = false; var sendAudio: ((Data) -> Void)? = nil; var audio = false }
 
@@ -22,13 +23,22 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     private var tone = 0.0
 
     /// Frames on their way to one phone, by capture time, with when each was sent.
-    private struct Flight { var sent: [UInt64: Double] = [:]; var trips: [(at: Double, rtt: Double)] = []; var shortest = 0.05 }
+    private struct Flight { var sent: [UInt64: (at: Double, bytes: Int)] = [:]; var trips: [(at: Double, rtt: Double)] = []; var shortest = 0.05; var lastTrip = 0.0
+        var shown: [(at: Double, bytes: Int)] = []
+        /// What actually reached the phone in the last second, in bits a second.
+        func delivered(_ now: Double) -> Double? {
+            guard let first = shown.first, now - first.at > 0.25 else { return nil }
+            return Double(shown.reduce(0) { $0 + $1.bytes }) * 8 / (now - first.at)
+        }
+    }
     private var flights: [UUID: Flight] = [:]
     private var waiting = false               // a newer screen than the last one sent is waiting for room
     private var bitRate = 12_000_000.0
     private var second = (start: 0.0, frames: 0, held: 0)
-    private var summary = (start: 0.0, frames: 0, held: 0)
+    private var summary = (start: 0.0, frames: 0, held: 0, cuts: 0)
+    private var lastCut = 0.0
     static let fastest = 120.0                // macOS sends no more than the display shows: 60 on most Macs
+    static let lowest = 1_000_000.0, highest = 24_000_000.0
 
     private let lock = NSLock()               // guards everything below
     private var viewers: [UUID: Viewer] = [:]
@@ -103,12 +113,38 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         lock.lock()
         guard var flight = flights[id] else { return lock.unlock() }
         if let sent = flight.sent[captured] {
-            flight.trips.append((now, now - sent))
-            flight.trips.removeAll { now - $0.at > 5 }
+            let rtt = now - sent.at
+            flight.trips.append((now, rtt))
+            flight.trips.removeAll { now - $0.at > 10 }
             flight.shortest = flight.trips.map(\.rtt).min() ?? flight.shortest
+            flight.lastTrip = rtt
+            // Waiting well beyond the shortest round trip means frames are queueing on the way. Send less, now, not in a second.
+            // A big frame takes longer to send by itself, which isn't a queue.
+            let queued = rtt - flight.shortest - Double(sent.bytes) * 8 / bitRate
+            if queued > max(0.05, flight.shortest * 0.75), now - lastCut > max(0.2, flight.shortest * 2) {
+                lastCut = now
+                summary.cuts += 1
+                // Straight down to what got through, if that's lower, rather than in steps while the queue grows.
+                // A still screen delivers little anyway, so one cut never goes below a third.
+                bitRate = max(Self.lowest, bitRate * 0.35, min(bitRate * 0.7, (flight.delivered(now) ?? bitRate) * 0.8))
+                if let session { VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: bitRate)) }
+            }
         }
-        flight.sent = flight.sent.filter { $0.key > captured }       // shown in order, so anything older is done too
+        let done = flight.sent.filter { $0.key <= captured }          // shown in order, so anything older is done too
+        flight.sent = flight.sent.filter { $0.key > captured }
+        flight.shown.append((now, done.values.reduce(0) { $0 + $1.bytes }))
+        flight.shown.removeAll { now - $0.at > 1 }
         flights[id] = flight
+        let go = waiting && roomLocked()
+        if go { waiting = false }
+        lock.unlock()
+        if go { frames.async { self.resend() } }
+    }
+
+    /// A frame the connection skipped never arrives, so it isn't waited for.
+    func forget(_ id: UUID, _ captured: UInt64) {
+        lock.lock()
+        flights[id]?.sent[captured] = nil
         let go = waiting && roomLocked()
         if go { waiting = false }
         lock.unlock()
@@ -119,11 +155,20 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     private func roomLocked() -> Bool {
         let now = Date().timeIntervalSince1970
         for (id, var flight) in flights {
-            // A frame lost on the way would hold everything up. After a second it no longer counts.
-            flight.sent = flight.sent.filter { now - $0.value < 1 }
+            // The connection is TCP, so frames are late rather than lost. Only a phone that stopped answering is given up on.
+            flight.sent = flight.sent.filter { now - $0.value.at < 5 }
             flights[id] = flight
-            let allowed = max(2, Int((flight.shortest * Self.fastest).rounded(.up)) + 2)
-            if flight.sent.count >= allowed { return false }
+            guard !flight.sent.isEmpty else { continue }
+            // Until it's known what the link carries, two at a time, so the first round trips aren't measured through a queue.
+            let known = flight.delivered(now) != nil
+            let allowed = known ? max(2, Int((flight.shortest * Self.fastest).rounded(.up)) + 2) : 2
+            // And no more bytes than the link carries in one round trip, plus a little, so nothing piles up in between.
+            let bytes = flight.sent.values.reduce(0) { $0 + $1.bytes }
+            let budget = max(48_000, Int(bitRate / 8 * (flight.shortest * 1.5 + 0.05)))
+            if flight.sent.count >= allowed || bytes >= budget { return false }
+            // Above all, nothing new while the oldest frame on its way is late: then it's queueing somewhere, and more would only wait
+            // behind it. This keeps the picture within about one round trip of the Mac, whatever the network does.
+            if let oldest = flight.sent.values.map(\.at).min(), now - oldest > flight.shortest + 0.1 { return false }
         }
         return true
     }
@@ -183,6 +228,11 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
               let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
               (info[.status] as? Int).flatMap(SCFrameStatus.init) == .complete,
               let buffer = CMSampleBufferGetImageBuffer(sample) else { return }
+        offer(buffer)
+    }
+
+    /// A new screen: sent now if there's room, otherwise kept until a phone confirms a frame.
+    private func offer(_ buffer: CVPixelBuffer) {
         lock.lock()
         last = buffer
         let room = roomLocked()
@@ -200,7 +250,7 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         guard let session = makeSession(width: w, height: h) else { return }
         self.session = session; width = w; height = h; forceKey = true
         let timer = DispatchSource.makeTimerSource(queue: frames)
-        timer.schedule(deadline: .now(), repeating: 0.1)
+        timer.schedule(deadline: .now(), repeating: ProcessInfo.processInfo.environment["PROMPTAWAY_SCREEN_TEST"] == "busy" ? 1.0 / 60 : 0.1)
         timer.setEventHandler { [weak self] in self?.drawTest(w, h) }
         timer.resume()
         testTimer = timer
@@ -216,14 +266,21 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
             context.setStrokeColor(CGColor(red: 0.3, green: 0.35, blue: 0.55, alpha: 1)); context.setLineWidth(2)
             for x in stride(from: 0, to: w, by: w / 12) { context.stroke(CGRect(x: x, y: 0, width: 1, height: h)) }
             for y in stride(from: 0, to: h, by: h / 8) { context.stroke(CGRect(x: 0, y: y, width: w, height: 1)) }
+            // PROMPTAWAY_SCREEN_TEST=busy: a screen that changes everywhere, like a video playing, so tests can fill a slow link.
+            if ProcessInfo.processInfo.environment["PROMPTAWAY_SCREEN_TEST"] == "busy" {
+                for _ in 0..<400 {
+                    context.setFillColor(CGColor(red: .random(in: 0...1), green: .random(in: 0...1), blue: .random(in: 0...1), alpha: 1))
+                    context.fill(CGRect(x: .random(in: 0..<w), y: .random(in: 0..<h), width: 6 + .random(in: 0..<40), height: 6 + .random(in: 0..<40)))
+                }
+            }
             let p = input?.testPointer ?? CGPoint(x: 0.5, y: 0.5)
             context.setFillColor(CGColor(red: 1, green: 0.76, blue: 0.28, alpha: 1))
             context.fillEllipse(in: CGRect(x: p.x * Double(w) - 14, y: (1 - p.y) * Double(h) - 14, width: 28, height: 28))
         }
         CVPixelBufferUnlockBaseAddress(buffer, [])
-        lock.lock(); last = buffer; lock.unlock()
-        encode(buffer)
-        sound.async { self.play { encoder, emit in encoder.addTone(4_800, phase: &self.tone, emit: emit) } }
+        offer(buffer)
+        let samples = ProcessInfo.processInfo.environment["PROMPTAWAY_SCREEN_TEST"] == "busy" ? 800 : 4_800    // one frame's worth
+        sound.async { self.play { encoder, emit in encoder.addTone(samples, phase: &self.tone, emit: emit) } }
     }
 
     // MARK: Encoding
@@ -270,30 +327,30 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
             let sentAt = Date().timeIntervalSince1970
             self.lock.lock()
             let all = Array(self.viewers.values)
-            for id in self.flights.keys { self.flights[id]?.sent[captured] = sentAt }
+            for id in self.flights.keys { self.flights[id]?.sent[captured] = (sentAt, packet.count) }
             self.lock.unlock()
             all.forEach { $0.send(packet, frame.key) }
         }
     }
 
-    /// Each second: less detail if frames often had to wait, more if none did. Call with the lock held.
+    /// Each second: more detail while round trips have stayed short for a while. Frames held back don't count against it:
+    /// that's pacing doing its job, and cutting for it would feed on itself. Call with the lock held.
     private func adapt(_ now: Double, _ session: VTCompressionSession?) {
         second.frames += 1; summary.frames += 1
         if now - second.start >= 1 {
             if !flights.isEmpty {
-                let share = Double(second.held) / Double(max(1, second.frames + second.held))
-                let next = share > 0.15 ? bitRate * 0.8 : share == 0 ? bitRate * 1.08 : bitRate
-                bitRate = min(max(next, 2_000_000), 24_000_000)
+                let next = now - lastCut > 3 ? bitRate * 1.15 : bitRate
+                bitRate = min(max(next, Self.lowest), Self.highest)
                 if let session { VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: bitRate)) }
             }
             second = (now, 0, 0)
         }
         if now - summary.start >= 10 {
             if summary.start > 0 {
-                let trip = flights.values.map(\.shortest).min().map { " shortest round trip \(Int($0 * 1000)) ms," } ?? ""
-                log("Screen: \(summary.frames / 10) frames a second,\(trip) \(summary.held) waited, \(String(format: "%.1f", bitRate / 1e6)) Mbit/s")
+                let trip = flights.values.map { " round trip shortest \(Int($0.shortest * 1000)) ms, last \(Int($0.lastTrip * 1000)) ms," }.first ?? ""
+                log("Screen: \(summary.frames / 10) frames a second,\(trip) \(summary.held) waited, \(summary.cuts) cuts, \(String(format: "%.1f", bitRate / 1e6)) Mbit/s")
             }
-            summary = (now, 0, 0)
+            summary = (now, 0, 0, 0)
         }
     }
 

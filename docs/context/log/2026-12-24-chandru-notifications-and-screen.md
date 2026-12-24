@@ -43,3 +43,11 @@ See STATUS.md.
 - The Fold's log showed about 50 pieces a second, but 56 of 184 stretches of 100 pieces took over 2.06 s, so pieces came late or were lost.
 - Causes: the phone played each piece the moment it arrived, so any network hiccup ran the speaker dry, and it dropped pieces when the decoder was briefly busy. The Mac dropped sound whenever video filled the connection.
 - Fixed: `SoundBuffer` in `Remote.kt` (adaptive wait, fades, catch-up), a speaker thread that knows what the speaker still holds, no dropping on either side. Five unit tests play made-up networks through it.
+
+## Smoother video over a relay
+- Chandru then found the video lagging and dropping: "it has to be perfectly smooth". The Fold's log showed freezes of 2 to 6 s, and Tailscale said "relay ams": the office Wi-Fi keeps devices apart, so everything went through Amsterdam.
+- The Mac made it worse: frames unconfirmed after 1 s were counted as lost, so it kept sending into a stalled queue. Two rules for lowering quality fed on themselves on a busy link.
+- Changed in `ScreenShare.swift`: no frame counted as lost before 5 s; skipped frames are forgotten explicitly (`forget`); limits by bytes and by the age of the oldest frame on its way; quality cut at once when round trips grow, to what got through, never below a third in one step; raised 15% a second after 3 calm seconds.
+- Found while testing: the test screen skipped pacing entirely, so earlier pacing tests proved nothing. It now goes through the same path, and `PROMPTAWAY_SCREEN_TEST=busy` draws noise at 60 fps.
+- A pretend relay in the scratchpad (limited reading, confirmations 65 ms late) measured, with a noise screen: 2 Mbit/s about 10 fps at 20 ms, recovering within 2 s after a 2 s stop; 8 Mbit/s about 20 fps at 50 ms; 48 Mbit/s 60 fps at 6 ms and 24 Mbit/s.
+- Next: confirm on the Fold, and try for a direct Tailscale path in the office.

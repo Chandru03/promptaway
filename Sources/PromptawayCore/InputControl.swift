@@ -12,7 +12,7 @@ import IOKit.pwr_mgt
 /// `text` (s), `media` (k: volumeUp, volumeDown, mute, brightnessUp, brightnessDown, play, next, previous).
 final class InputControl: @unchecked Sendable {
     /// Set by tests: nothing reaches the real Mac, and every message is written to standard output instead.
-    static let testing = ProcessInfo.processInfo.environment["PROMPTAWAY_SCREEN_TEST"] == "1"
+    static let testing = ["1", "busy"].contains(ProcessInfo.processInfo.environment["PROMPTAWAY_SCREEN_TEST"] ?? "")
 
     private let source = CGEventSource(stateID: .hidSystemState)
     private let queue = DispatchQueue(label: "promptaway.input", qos: .userInteractive)

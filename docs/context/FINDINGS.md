@@ -44,6 +44,9 @@ Facts that took effort to learn. Checked on 2026-12-23 with Claude Code 2.1.312 
 ## The Mac's screen
 - ScreenCaptureKit sends frames only when the screen changes, at most as often as the display refreshes. A MacBook Air's display is 60 Hz, so 120 fps would need a ProMotion Mac.
 - Tailscale used a relay (DERP, Amsterdam, about 65 ms there and back) between the Fold and the Mac on the same office Wi-Fi, which looked like it kept devices apart. The Mac's own network allowed UDP with simple mapping, so elsewhere a direct connection is likely.
+- On 2026-12-24 the Fold and the Mac were again on the office Wi-Fi through the Amsterdam relay, with 65 to 147 ms round trips. The picture froze for 2 to 6 s at a time, then caught up. Relays are a fallback and are uneven under video. Mobile data on the phone gave a direct path before.
+- With pacing by confirmations, a fixed number of frames in flight doesn't bound the delay: when frames are held back, the encoder makes each one bigger to keep its bit rate. Bound the age of the oldest unconfirmed frame instead, and lower the bit rate when round trips grow.
+- `scripts`-style tests of pacing need a screen that changes a lot: `PROMPTAWAY_SCREEN_TEST=busy` draws noise at 60 fps. Until 2026-12-24 the test screen skipped pacing entirely.
 - Before the 60 fps changes, the picture ran at about 28 fps, typically about 45 ms behind with the Fold's clock corrected, and the slowest tenth over 200 ms.
 - In a synchronous decode loop a frame can wait for the next one to arrive before it's shown. MediaCodec's callbacks show each one at once.
 - Android shows "Viewing full screen" the first time an app hides the system bars, and it takes focus until dismissed.

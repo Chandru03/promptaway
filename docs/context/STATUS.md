@@ -23,8 +23,9 @@ Updated 2026-12-24. Mac app and first Android app, both 0.1.0. The Android app a
 - The deck was redesigned after Nimvo's photos: a keyboard plate, capital letters, bare function icons, a voice button, and a smaller keyboard on the cover screen.
 
 ## Not tested yet
-- Unlocking a real locked Mac, and the Mac's real sound on the Fold. Neither is installed on the Fold yet: wireless debugging was off.
-- Controlling the real Mac from the Fold, and the speed after the 60 fps changes
+- Unlocking a real locked Mac
+- The smoother sound and the new video pacing on the Fold. On a pretend 2 Mbit/s relay that stops for 2 s, the picture is current again within 2 s instead of trailing by 6. On a fast link it still runs at 60 fps.
+- Controlling the real Mac from the Fold
 - Longer everyday use of a shared session in Chandru's VS Code
 - The Android scanner on a real code. Chandru's Fold is paired, but we didn't confirm how.
 - Notifications on the Fold itself: Samsung's own battery rules, Tailscale while the phone sleeps, and the battery used

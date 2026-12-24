@@ -112,12 +112,15 @@ final class API {
         key = screen.add(width: width, .init(send: { [weak connection] packet, isKey in
             queue.async {
                 guard let connection, !connection.isClosed else { return }
+                // Skipped frames are forgotten, so the Mac doesn't wait for them to be shown.
+                let captured = packet.count >= 13 ? packet[packet.startIndex + 5 ..< packet.startIndex + 13].reduce(UInt64(0)) { $0 << 8 | UInt64($1) } : 0
                 if connection.backlog > 6 {
                     if isKey || !waiting { screen.needKey() }     // ask again if the key frame itself had to be skipped
                     waiting = true
+                    if let key { screen.forget(key, captured) }
                     return
                 }
-                if waiting && !isKey { return }
+                if waiting && !isKey { if let key { screen.forget(key, captured) }; return }
                 waiting = false
                 connection.sendBinary(packet)
             }
