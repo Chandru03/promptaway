@@ -17,8 +17,8 @@
 - The phone's `got` first went out without its time. Now a unit test covers it.
 
 ## Checks
-Mac 86, Android 43, and pretend phones on 2, 8 and 48 Mbit/s, old and new style. Not yet seen by Chandru on the Fold.
+Mac 86, Android 43, and pretend phones on 2, 8 and 48 Mbit/s, old and new style. On the Fold at 10:29 to 10:30, through the relay: median 58 fps, no stops over 2 s, no gaps in the sound. Chandru: "it's fast now".
 
 ## Next
-- Read the Fold's log after real use. If it still lags, look at the decoder and the time to the screen next.
+- The picture stayed at half size for 79 of 87 seconds. Check whether the link really needs that, or the step down is too eager.
 - Tailscale switches between a direct path and a relay. A direct path is still faster.

@@ -23,7 +23,7 @@ Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. 
 - **Notifications on the iPhone** (iOS 26 or later): with another app in front, iOS gave the extra time, the connection was still there after a minute, and a permission request arrived as a notification. Tested on Hariharan's iPhone with iOS 27.3.
 - Mac app memory: about 20 MB with sharing on. Idle CPU, measured before sharing was added: about 0.01 s in 35 s
 
-- **The Mac's screen on the Fold**, at up to the display's rate (60 on Chandru's MacBook Air), with a Mac keyboard, a trackpad with Mac gestures, and typing with the phone's own keyboard. Chandru saw the picture on the Fold, at about 28 frames a second before the speed-up. The controls were tested on the emulator against the Mac's test mode, which posts nothing.
+- **The Mac's screen on the Fold**, at up to the display's rate (60 on Chandru's MacBook Air), with a Mac keyboard, a trackpad with Mac gestures, and typing with the phone's own keyboard. On the Fold, through a Tailscale relay, 90 seconds of use ran at 58 frames a second (median) with no stops over 2 s and no gaps in the sound, and Chandru called it fast. The picture was at half size (986 wide) for 79 of 87 measured seconds, so text is softer than it could be. The controls were tested on the emulator against the Mac's test mode, which posts nothing.
 
 - **Unlocking the Mac with a fingerprint**, like Nimvo's Face ID. The password is kept only on the phone, encrypted with a key that opens only after the fingerprint or the phone's PIN. The Mac types it only at its lock screen. Tested on the emulator against the Mac's test mode.
 - **The Mac's sound** while its screen is open, as Opus. On the Fold, with a buffer that adapts to the network, its log showed no gaps in 3,500 pieces.
@@ -31,7 +31,6 @@ Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. 
 
 ## Not tested yet
 - Unlocking a real locked Mac
-- The picture on the Fold without the 5 s stops, installed on 2026-12-24 at 10:21. With a pretend phone that keeps a frame, the longest stop fell from 4.9 s to about 0.15 s on a slow link (0.5 s in the first moments), and 0.04 s on a fast one.
 - Controlling the real Mac from the Fold
 - **iPhone notifications** with the phone locked, how long iOS lets the app stay connected, the banner and sound themselves (Sleep Focus was on during the test), and tapping one
 - On a real iPhone: waiting prompts, moving a session, Run in background, and the Send key in a question
@@ -60,7 +59,7 @@ Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. 
 - "Allow for this session" isn't offered on the phone. Each request is allowed once.
 
 ## Next
-Chandru asked on 2026-12-24 for the Mac's screen to be as quick as possible (60 to 120 fps). Next for it: zoom that asks the Mac for a sharper part of the screen, and a direct connection when Tailscale has to use a relay.
+Chandru asked on 2026-12-24 for the Mac's screen to be as quick as possible (60 to 120 fps). Next for it: find out why it stays at half size through the relay, zoom that asks the Mac for a sharper part of the screen, and a direct connection when Tailscale has to use a relay.
 
 Then:
 1. Use the Android app over Tailscale for a few days, with VS Code connected.
