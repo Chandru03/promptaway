@@ -12,40 +12,34 @@ import android.provider.Settings
 import android.view.View
 import android.widget.RemoteViews
 
-/** What the little bots are doing. The pictures come from scripts/make-bots.py. [still] is for people who switched animations off, [drawn] is the width in drawn pixels. */
-enum class Bots(val moving: Int, val still: Int, private val drawn: Int) {
-    Typing(R.drawable.bots_1, R.drawable.bots_1_film, 31), Two(R.drawable.bots_2, R.drawable.bots_2_film, 41), Three(R.drawable.bots_3, R.drawable.bots_3_film, 62),
-    Four(R.drawable.bots_4, R.drawable.bots_4_film, 83), Waving(R.drawable.bots_need, R.drawable.bots_need_film, 26), Napping(R.drawable.bots_nap, R.drawable.bots_nap_film, 24),
-    Cheering(R.drawable.bots_done, R.drawable.bots_done_film, 30), Dizzy(R.drawable.bots_error, R.drawable.bots_error_film, 24);
+/**
+ * Which picture shows these agents. scripts/make-bots.py draws them and writes the list in values/bots.xml, in the order counted here.
+ * Whoever needs the person comes first, then as many bots as there are agents at work, then one for all that's over.
+ */
+object Bots {
+    /** One bot for each up to four. The scene with five stands for five or more, and the title has the number. */
+    const val MOST = 5
+    private const val ALONE = 2 * (MOST + 1) * 3
+    private const val CHIPS = ALONE + 6
 
-    /** In dp, at the 36 dp height of live_stage.xml. All scenes are 26 drawn pixels high. */
-    val width get() = drawn * 36 / 26
+    /** A single session plays with its helpers. With several, there's one bot for each, as the text counts them. */
+    fun working(parts: List<Live.Part>, helpers: Int) = parts.count { it == Live.Part.Working }.let { if (it == 1 && parts.size == 1) 1 + helpers else it }
 
-    companion object {
-        /** Samsung's pill gives the row 179 dp. A smaller scene, then no time, then no sleeper. The title has the real numbers. */
-        fun fits(all: List<Bots>): Pair<List<Bots>, Boolean> {
-            fun List<Bots>.space() = sumOf { it.width + 8 }
-            val some = if (all.size > 1) all.map { if (it == Four) Three else it } else all
-            val shown = if (some.space() <= 179) some else some.dropLast(1)
-            return shown to (shown.space() + 50 <= 179)  // also after an hour: 1:23:45
-        }
+    fun scene(parts: List<Live.Part>, helpers: Int = 0): Int {
+        val waits = Live.Part.NeedsYou in parts
+        val working = minOf(working(parts, helpers), MOST)
+        val failed = Live.Part.Failed in parts
+        val done = parts.count { it == Live.Part.Done }
+        if (waits || working > 0) return ((if (waits) MOST + 1 else 0) + working) * 3 + if (failed) 2 else if ((done > 0 || Live.Part.Stopped in parts) && !(waits && working > 3)) 1 else 0
+        return ALONE + if (failed) (if (parts.all { it == Live.Part.Failed }) 3 else 4) else if (done > 0) minOf(done, 3) - 1 else 5
+    }
 
-        /** Most important first: whoever needs the person waves, those at work play together, and one stands for all that's over. */
-        fun of(parts: List<Live.Part>, helpers: Int = 0): List<Bots> {
-            val waiting = Live.Part.NeedsYou in parts
-            val working = working(parts, helpers)
-            return listOfNotNull(Waving.takeIf { waiting },
-                when (working) { 0 -> null; 1 -> Typing; 2 -> Two; 3 -> Three; else -> Four },
-                when {
-                    Live.Part.Failed in parts -> Dizzy
-                    Live.Part.Done in parts -> if (waiting || working > 0) Napping else Cheering
-                    Live.Part.Stopped in parts -> Napping
-                    else -> null
-                })
-        }
+    /** The single bot in the status bar. */
+    fun chip(parts: List<Live.Part>) = CHIPS + when { Live.Part.NeedsYou in parts -> 1; Live.Part.Working in parts -> 0; Live.Part.Failed in parts -> 2; Live.Part.Done in parts -> 3; else -> 4 }
 
-        /** A single session plays with its helpers. With several, there's one bot for each, as the text counts them. */
-        fun working(parts: List<Live.Part>, helpers: Int) = parts.count { it == Live.Part.Working }.let { if (it == 1 && parts.size == 1) 1 + helpers else it }
+    /** Plays by itself. The still one is for people who switched animations off. */
+    fun picture(context: Context, place: Int): Int = context.resources.obtainTypedArray(if (ValueAnimator.areAnimatorsEnabled()) R.array.bots_moving else R.array.bots_still).run {
+        try { getResourceId(place, 0) } finally { recycle() }
     }
 }
 
@@ -56,28 +50,21 @@ enum class Bots(val moving: Int, val still: Int, private val drawn: Int) {
 object OneUi {
     private const val KEY = "android.ongoingActivityNoti."
     private const val NIGHT = 0xFF2A366C.toInt()
+    private const val LAMP = 0xFFFFC247.toInt()
     /** One UI 8 and later. If a notification also asks to be a standard Live Update, One UI draws that one and ignores our views. */
     val here = Build.MANUFACTURER.equals("samsung", ignoreCase = true) && Build.VERSION.SDK_INT >= 36
 
     private fun everyone(context: Context) = runCatching { Settings.Secure.getInt(context.contentResolver, "enable_notification_nowbar_test", 0) == 1 }.getOrDefault(false)
 
     fun extras(context: Context, live: Live, listed: Boolean) = Bundle().apply {
-        val moves = ValueAnimator.areAnimatorsEnabled()
-        val bots = Bots.of(live.parts, live.helpers)
-        fun picture(of: Bots) = if (moves) of.moving else of.still
-        val head = when (bots.first()) {
-            Bots.Waving, Bots.Dizzy -> if (moves) R.drawable.bots_chip_need else R.drawable.bots_chip_need_film
-            Bots.Cheering, Bots.Napping -> if (moves) R.drawable.bots_chip_done else R.drawable.bots_chip_done_film
-            else -> if (moves) R.drawable.bots_chip_work else R.drawable.bots_chip_work_film
-        }
-        fun RemoteViews.time() = apply {
-            if (live.since == null) setViewVisibility(R.id.live_time, View.GONE)
-            else setChronometer(R.id.live_time, SystemClock.elapsedRealtime() - (System.currentTimeMillis() - (live.since * 1000).toLong()), null, true)
-        }
-        val (shown, clock) = Bots.fits(if (bots == listOf(Bots.Cheering)) List(minOf(live.parts.size, 3)) { Bots.Cheering } else bots)
+        val head = Bots.picture(context, Bots.chip(live.parts))
+        val waits = Live.Part.NeedsYou in live.parts
+        fun RemoteViews.time(format: String? = null) = live.since?.let { setChronometer(R.id.live_time, SystemClock.elapsedRealtime() - (System.currentTimeMillis() - (it * 1000).toLong()), format, true) }
+            ?: setViewVisibility(R.id.live_time, View.GONE)
         val stage = RemoteViews(context.packageName, R.layout.live_stage).apply {
-            for ((bot, place) in shown.zip(listOf(R.id.live_first, R.id.live_second, R.id.live_third))) { setImageViewResource(place, picture(bot)); setViewVisibility(place, View.VISIBLE) }
-            if (clock) time() else setViewVisibility(R.id.live_time, View.GONE)
+            setImageViewResource(R.id.live_bots, Bots.picture(context, Bots.scene(live.parts, live.helpers)))
+            // An empty first word. Where the bots leave too little room, the time moves to a second line that isn't shown, instead of being cut.
+            time("\u200B %s")
         }
 
         putInt(KEY + "style", 1)
@@ -89,10 +76,11 @@ object OneUi {
         // Names only go here: the card shows it, and the Now Bar never gets it. It does get `secondaryInfo` and everything below.
         live.text?.let { putString(KEY + "description", it) }
         putParcelable(KEY + "chipIcon", Icon.createWithResource(context, head))
-        putInt(KEY + "chipBgColor", NIGHT)
+        putInt(KEY + "chipBgColor", if (waits) LAMP else NIGHT)
         live.chip?.let { putCharSequence(KEY + "chipExpandedText", it) }
         putParcelable(KEY + "chipExpandedView", RemoteViews(context.packageName, R.layout.live_chip).apply {
-            setImageViewResource(R.id.live_first, head)
+            setImageViewResource(R.id.live_bots, head)
+            if (waits) setTextColor(R.id.live_text, NIGHT)
             if (live.chip != null) { setTextViewText(R.id.live_text, live.chip); setViewVisibility(R.id.live_time, View.GONE) }
             else { setViewVisibility(R.id.live_text, View.GONE); time() }
         })
@@ -106,15 +94,16 @@ object OneUi {
 }
 
 /** A Live Update on Android 16 and later. The system counts the time and moves the bots by itself, so the app does nothing while an agent works. */
-fun Live.notification(context: Context, channel: String, open: PendingIntent, dismiss: PendingIntent?, locked: Boolean = false): Notification {
+fun Live.notification(context: Context, channel: String, open: PendingIntent, dismiss: PendingIntent?, locked: Boolean = false, samsung: Boolean = OneUi.here): Notification {
     fun build(live: Live, listed: Boolean) = Notification.Builder(context, channel).setSmallIcon(R.drawable.notify).setColor(context.getColor(R.color.icon_back))
         .setContentTitle(live.title).setContentText(live.text).setContentIntent(open).setDeleteIntent(dismiss).setOngoing(true).setOnlyAlertOnce(true)
         .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE).apply {
             if (since != null) setWhen((since * 1000).toLong()).setShowWhen(true).setUsesChronometer(true) else setShowWhen(false)
-            if (OneUi.here) addExtras(OneUi.extras(context, live, listed))
+            if (samsung) addExtras(OneUi.extras(context, live, listed))
             else addExtras(Bundle().apply { putBoolean(Notification.EXTRA_REQUEST_PROMOTED_ONGOING, true) })
-            if (Build.VERSION.SDK_INT >= 36 && !OneUi.here) {
+            if (Build.VERSION.SDK_INT >= 36 && !samsung) {
                 chip?.let { setShortCriticalText(it) }
+                setLargeIcon(Icon.createWithResource(context, Bots.picture(context, Bots.chip(parts))))
                 // One piece per agent, each in the colour of its state.
                 if (parts.size > 1) setStyle(Notification.ProgressStyle().setStyledByProgress(false).setProgress(parts.size)
                     .setProgressSegments(parts.map { Notification.ProgressStyle.Segment(1).setColor(it.color) }))

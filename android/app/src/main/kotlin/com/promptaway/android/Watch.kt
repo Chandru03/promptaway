@@ -53,11 +53,12 @@ data class Alert(val title: String, val text: String, val hidden: String, val se
 data class Live(val title: String, val text: String?, val chip: String?, val since: Double?, val session: String?, val hidden: String, val parts: List<Part>, val helpers: Int = 0) {
     /** A few words for the Now Bar, without names. */
     val brief: String get() {
-        val waiting = parts.count { it == Part.NeedsYou }; val working = parts.count { it == Part.Working }
+        val waiting = parts.count { it == Part.NeedsYou }; val working = parts.count { it == Part.Working }; val failed = parts.count { it == Part.Failed }
         return when {
             waiting > 0 -> if (parts.size == 1) "Needs you" else if (waiting == 1) "1 needs you" else "$waiting need you"
-            working > 0 -> if (parts.size == 1) "Working" else "$working working"
-            Part.Failed in parts -> if (parts.size == 1) "Stopped" else "All stopped"
+            working > 0 -> if (parts.size > 1) "$working working" else if (helpers == 0) "Working" else if (helpers == 1) "1 agent helping" else "$helpers agents helping"
+            failed > 0 -> if (parts.size == 1) "Error" else if (failed == 1) "1 error" else "$failed errors"
+            parts.all { it == Part.Stopped } -> if (parts.size == 1) "Stopped" else "All stopped"
             else -> if (parts.size == 1) "Done" else "All done"
         }
     }
@@ -89,12 +90,15 @@ data class Live(val title: String, val text: String?, val chip: String?, val sin
                 return Live(one.title, first.label + helpers, first.label.takeIf { first != Part.Working || since == null }?.let { if (first == Part.Failed) "Error" else it },
                     since, one.id, "An agent " + if (first == Part.NeedsYou) "needs you" else if (first == Part.Working) "is working" else "is done", parts, if (first == Part.Working) one.agents else 0)
             }
-            val waiting = count(Part.NeedsYou); val working = count(Part.Working)
+            val waiting = count(Part.NeedsYou); val working = count(Part.Working); val failed = count(Part.Failed)
             val title = when {
                 waiting > 0 && working > 0 -> "$waiting ${if (waiting == 1) "needs" else "need"} you, $working working"
                 waiting > 0 -> "$waiting ${if (waiting == 1) "agent needs" else "agents need"} you"
+                working > 0 && failed > 0 -> "$working working, $failed with an error"
                 working > 0 && working < sessions.size -> "$working working, ${sessions.size - working} finished"
                 working > 0 -> "$working agents working"
+                failed == sessions.size -> "$failed agents stopped with an error"
+                failed > 0 -> "$failed with an error, ${sessions.size - failed} finished"
                 sessions.size == 2 -> "Both agents have finished"
                 else -> "All ${sessions.size} agents have finished"
             }
@@ -104,7 +108,7 @@ data class Live(val title: String, val text: String?, val chip: String?, val sin
             val lines = active.map { (part, those) -> (if (groups.size == 1) "" else "${part.label}: ") + those.joinToString(", ") { it.title } } +
                 listOfNotNull(finished.takeIf { it.isNotEmpty() }?.joinToString(", ", if (active.isEmpty()) "" else "Finished: "))
             return Live(title, lines.take(2).joinToString("\n"),
-                if (waiting > 0) "Needs you" else if (working > 0) "$working working" else "Done", since, groups[Part.NeedsYou]?.singleOrNull()?.id, title, parts)
+                if (waiting > 1) "$waiting need you" else if (waiting > 0) "Needs you" else if (working > 0) "$working working" else if (failed == 1) "1 error" else if (failed > 0) "$failed errors" else "Done", since, groups[Part.NeedsYou]?.singleOrNull()?.id, title, parts)
         }
     }
 }

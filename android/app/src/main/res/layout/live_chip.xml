@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Samsung's status bar chip, when there's room for more than an icon. -->
+<!-- Samsung's status bar chip, when there's room for more than an icon. On a Z Fold 8 the bot's 18 drawn pixels are exactly 3 each. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="wrap_content" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
-    <ImageView android:id="@+id/live_first" android:layout_width="20dp" android:layout_height="20dp" android:contentDescription="@null" android:scaleType="fitCenter" />
+    <ImageView android:id="@+id/live_bots" android:layout_width="20.6dp" android:layout_height="20.6dp" android:contentDescription="@null" android:scaleType="fitCenter" />
     <TextView android:id="@+id/live_text" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="4dp"
         android:maxLines="1" android:textColor="#FFFFFFFF" android:textSize="12sp" android:fontFamily="sec" android:textFontWeight="600" />
     <Chronometer android:id="@+id/live_time" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="4dp"

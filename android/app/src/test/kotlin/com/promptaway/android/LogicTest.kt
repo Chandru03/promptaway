@@ -1,5 +1,6 @@
 package com.promptaway.android
 
+import java.io.File
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -172,32 +173,49 @@ class LogicTest {
         assertEquals("the title already says they work", "Title of a, Title of b", live(runs("a", "working"), runs("b", "working"))!!.text)
     }
 
+    /** The names in values/bots.xml, which scripts/make-bots.py writes. */
+    private val pictures = Regex("<array name=\"bots_moving\">(.*?)</array>", RegexOption.DOT_MATCHES_ALL).find(File("src/main/res/values/bots.xml").readText())!!.groupValues[1]
+        .let { Regex("<item>(?:@drawable/)?(.*?)</item>").findAll(it).map { m -> m.groupValues[1] }.toList() }
+
     @Test fun botsShowWhatTheAgentsDo() {
-        fun bots(vararg sessions: String) = live(*sessions)!!.let { Bots.of(it.parts, it.helpers) }
+        fun bots(vararg sessions: String) = live(*sessions)!!.let { pictures[Bots.scene(it.parts, it.helpers)] }
         var next = 0
         fun works() = runs("w${next++}", "working")
-        fun done() = runs("d${next++}", "idle", ""","outcome":"done"""")
-        val asks = runs("b", "needsYou"); val failed = runs("f", "idle", ""","outcome":"failed"""")
-        assertEquals(listOf(Bots.Typing), bots(works())); assertEquals(listOf(Bots.Two), bots(works(), works())); assertEquals(listOf(Bots.Three), bots(works(), works(), works()))
-        assertEquals(listOf(Bots.Four), bots(works(), works(), works(), works(), works()))
-        assertEquals("helpers play along", listOf(Bots.Three), bots(runs("a", "working", ""","agents":2""")))
-        assertEquals("but aren't mixed up with sessions", listOf(Bots.Two), bots(runs("a", "working", ""","agents":2"""), works()))
-        assertEquals(listOf(Bots.Waving, Bots.Two, Bots.Napping), bots(works(), asks, works(), done())); assertEquals(listOf(Bots.Cheering), bots(done(), done()))
-        assertEquals(listOf(Bots.Dizzy), bots(done(), failed))
+        fun over(outcome: String) = runs("o${next++}", "idle", ""","outcome":"$outcome"""")
+        val asks = runs("b", "needsYou")
+        for (n in 1..5) assertEquals("bots_$n", bots(*Array(n) { works() }))
+        assertEquals("the title has the number", "bots_5", bots(*Array(9) { works() })); assertEquals("9 agents working", live(*Array(9) { works() })!!.title)
+        assertEquals("helpers play along", "bots_3", bots(runs("a", "working", ""","agents":2""")))
+        assertEquals("2 agents helping", live(runs("a", "working", ""","agents":2"""))!!.brief); assertEquals("1 agent helping", live(runs("a", "working", ""","agents":1"""))!!.brief)
+        assertEquals("but aren't mixed up with sessions", "bots_2", bots(runs("a", "working", ""","agents":2"""), works()))
+        assertEquals("bots_need", bots(asks)); assertEquals("bots_need_2_nap", bots(works(), asks, works(), over("done"))); assertEquals("bots_need_error", bots(over("failed"), asks))
+        assertEquals("bots_1_nap", bots(works(), over("stopped"))); assertEquals("an error isn't hidden by those that are done", "bots_2_error", bots(works(), works(), over("done"), over("failed")))
+        assertEquals("bots_done_1", bots(over("done"))); assertEquals("bots_done_2", bots(over("done"), over("done"))); assertEquals("bots_done_3", bots(*Array(7) { over("done") }))
+        assertEquals("bots_error", bots(over("failed"))); assertEquals("bots_errors", bots(over("done"), over("failed"))); assertEquals("bots_stopped", bots(over("stopped")))
+        val mixed = live(over("done"), over("failed"))!!
+        assertEquals("1 with an error, 1 finished", mixed.title); assertEquals("1 error", mixed.chip); assertEquals("an error isn't called done", "1 error", mixed.brief)
+        assertEquals("Error", live(over("failed"))!!.brief); assertEquals("Stopped", live(over("stopped"))!!.brief); assertEquals("2 agents stopped with an error", live(over("failed"), over("failed"))!!.title)
+        fun chip(vararg sessions: String) = pictures[Bots.chip(live(*sessions)!!.parts)]
+        assertEquals("bots_chip_need", chip(works(), asks)); assertEquals("bots_chip_work", chip(works(), over("failed"))); assertEquals("bots_chip_error", chip(over("failed"), over("done"))); assertEquals("bots_chip_done", chip(over("done"), over("stopped"))); assertEquals("bots_chip_stopped", chip(over("stopped")))
+        assertEquals("1 working, 1 with an error", live(works(), over("failed"))!!.title); assertEquals("2 need you", live(asks, runs("c", "needsYou"))!!.chip)
         assertEquals("1 needs you", live(works(), asks)!!.brief); assertEquals("Needs you", live(asks)!!.brief); assertEquals("2 working", live(works(), works())!!.brief)
-        assertEquals("Working", live(works())!!.brief); assertEquals("All done", live(done(), done())!!.brief); assertEquals("Done", live(done())!!.brief)
+        assertEquals("Working", live(works())!!.brief); assertEquals("All done", live(over("done"), over("done"))!!.brief); assertEquals("Done", live(over("done"))!!.brief)
     }
 
+    /** One UI's pill gives the row 471 by 125 pixels on a Z Fold 8, and 25 of them stay empty below the bots. Pictures are drawn at 7 pixels for each of theirs, 25 high. */
     @Test fun botsFitSamsungsPill() {
-        assertEquals("one scene leaves room for the time", listOf(Bots.Four) to true, Bots.fits(listOf(Bots.Four)))
-        assertEquals("next to others, four become three", listOf(Bots.Waving, Bots.Three) to false, Bots.fits(listOf(Bots.Waving, Bots.Four)))
-        for (first in listOf(null, Bots.Waving)) for (second in listOf(null, Bots.Typing, Bots.Two, Bots.Three, Bots.Four)) for (third in listOf(null, Bots.Napping, Bots.Dizzy)) {
-            val all = listOfNotNull(first, second, third)
-            val (shown, clock) = Bots.fits(all)
-            assertTrue("$all", shown.sumOf { it.width + 8 } + (if (clock) 50 else 0) <= 179)
-            assertEquals("the most important one stays", all.firstOrNull().let { if (it == Bots.Four && all.size > 1) Bots.Three else it }, shown.firstOrNull())
+        val parts = Live.Part.entries
+        val every = (1..6).flatMap { n -> parts.flatMap { a -> parts.flatMap { b -> parts.map { c -> List(n) { a } + b + c } } } } + parts.map { listOf(it) }
+        for (mix in every) for (name in listOf(pictures[Bots.scene(mix)], pictures[Bots.chip(mix)])) assertTrue("$mix has a picture", File("src/main/res/drawable-nodpi/${name}_film.webp").exists())
+        for (name in pictures.filter { it.startsWith("bots_") && "chip" !in it }) {
+            val head = File("src/main/res/drawable-nodpi/${name}_film.webp").readBytes()
+            fun size(at: Int) = (0..2).sumOf { (head[at + it].toInt() and 255) shl (8 * it) } + 1
+            assertEquals(name, 25 * 7, size(27))
+            val each = minOf(100f / 25, 471f / (size(24) / 7))
+            if (name != "bots_need_4_error" && name != "bots_need_5_error") assertEquals("$name is sharp", 4f, each, 0f)
+            assertTrue("$name is at least 3.4 pixels for each", each >= 3.4f)
+            assertTrue("the time fits beside those at work", !Regex("bots_\\d").matches(name) || 471 - size(24) / 7 * 4 >= 131)
         }
-        assertEquals(3, Bots.fits(List(3) { Bots.Cheering }).first.size)
     }
 
     @Test fun recapsCountButNeverName() {

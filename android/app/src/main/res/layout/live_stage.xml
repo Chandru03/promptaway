@@ -1,11 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The row under the title, both in Samsung's card and in the Now Bar's pill, where it gets 179 by 47 dp. OneUi.fits decides what has room. No names here: the lock screen shows it.
-     Baseline alignment pushed the time below the edge on One UI 9, so it is off. -->
+<!-- The row under the title, both in Samsung's card and in the Now Bar's pill. The pill gives it 179 by 47 dp, so there the picture shrinks by itself, and in the card it's larger.
+     With the space below, the 25 drawn pixels get exactly 4 each on a Z Fold 8 (7 in the card), and nobody stands on the pill's edge.
+     No names here: the lock screen shows it. Baseline alignment pushed the time below the edge on One UI 9, so it is off. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:gravity="bottom" android:baselineAligned="false" android:orientation="horizontal">
-    <ImageView android:id="@+id/live_first" style="@style/LiveBots" android:layout_height="36dp" />
-    <ImageView android:id="@+id/live_second" style="@style/LiveBots" android:layout_height="36dp" />
-    <ImageView android:id="@+id/live_third" style="@style/LiveBots" android:layout_height="36dp" />
+    android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingBottom="9.5dp" android:gravity="bottom" android:baselineAligned="false" android:orientation="horizontal">
+    <ImageView android:id="@+id/live_bots" android:layout_width="wrap_content" android:layout_height="wrap_content" android:adjustViewBounds="true" android:contentDescription="@null" android:scaleType="fitStart" />
     <Chronometer android:id="@+id/live_time" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:gravity="end"
-        android:fontFamily="sec" android:fontFeatureSettings="tnum" android:maxLines="1" android:textColor="#CCFFFFFF" android:textSize="13dp" android:textFontWeight="600" />
+        android:fontFamily="sec" android:fontFeatureSettings="tnum" android:maxLines="1" android:textColor="@color/live_time" android:textSize="13dp" android:textFontWeight="600" />
 </LinearLayout>
