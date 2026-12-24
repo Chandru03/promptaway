@@ -20,6 +20,8 @@ The Mac's QR code holds `http://<address>:4587/pair#pair=<code>`. A code works o
 | `GET /api/events?session=<id>` | | Server-sent events. `session` is optional. |
 | `GET /api/events?quiet=1` | | For a phone whose app is closed. See Events. |
 | `GET /api/screen?width=<px>&acks=1` | | The Mac's screen as H.264, with taps and keys sent back on the same connection. See below. |
+| `GET /api/health` | | How hard the Mac works: `cpu`, `memory` and `temperature` (percent and °C), `memoryUsed`, `memoryTotal`, `swap` (bytes), `pressure` (1, 2 or 4 from macOS), `heat` (0 to 3), `peakCpu`, `peakMemory`, `peakTemperature`, and `busiest[]` and `largest[]` with `name`, `cpu`, `memory`. Ask every few seconds, only while it's on screen. |
+| `POST /api/away` | `{"on"}` | `{"ok": true}` at once. The connection then drops while the Mac changes networks. Ending it with the lid closed puts the Mac to sleep, so ask first. |
 | `POST /api/unlock` | `{"password"}` | `{"ok": true}`. Types the password at the Mac's lock screen and presses Return. Only through Tailscale or from the Mac itself, only while the screen is locked (`409` otherwise), at most 5 times a minute. Never stored. |
 | `GET /api/sessions/<id>/messages` | | `{"items": [...]}`, the most recent 80 |
 | `POST /api/sessions` | `{"id", "folder", "text", "model"?, "effort"?, "mode"?}` | `{"session"}`. `folder` must be a `path` from the state. |
@@ -40,7 +42,11 @@ The Mac's QR code holds `http://<address>:4587/pair#pair=<code>`. A code works o
 - `macName`
 - `editorConnected`: VS Code shares the sessions it starts
 - `locked`: the Mac's screen is locked
-- `readiness`: `awake`, `power`, `restart`, `reachable`
+- `readiness`: `awake`, `power`, `restart`, `reachable`, and `lid`: closing the Mac's lid won't stop anything
+- `battery`: percent. Missing on a Mac without one
+- `away`: `on`, `ready`, and `steps[]` with `id`, `state` (`doing`, `done`, `failed`, `setup`), `title`, `text`. Show the words as they are
+- `notices[]`: `id`, `kind`, `title`, `text`, `at`. Notify once per `id`, also in a quiet stream. Stay connected in the background while `away.on`
+- `lidClosed`: the lid is closed. With no other display, `/api/screen` then answers 409 with a reason to show
 - `sessions[]`: `id`, `title`, `project`, `path`, `status`, `promptMode`, `startedFromPhone`, `updatedAt`, `error`, `closed`, `note`, `needsReload`, `agents`, `move`, `queue[]`, `canBackground`
   - `agents`: how many agents are working in it right now
   - `closed`: not running on the Mac. A prompt opens the same conversation again, with the same id.

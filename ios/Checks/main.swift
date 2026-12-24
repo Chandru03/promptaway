@@ -65,6 +65,15 @@ let state = Wire.state(Wire.object(Data("""
 "approvals":[{"id":"1:a","sessionId":"1","tool":"AskUserQuestion","detail":"","questions":[{"question":"Tea?","multiSelect":false,"options":[{"label":"Yes","description":null}]}]}]}
 """.utf8)))
 check("state", state.readiness.awake && !state.readiness.power && state.approvals[0].questions?[0].choices == [Choice(label: "Yes", description: nil)])
+let trip = Wire.state(Wire.object(Data(#"{"away":{"on":true,"ready":false,"steps":[{"id":"hotspot","state":"doing","title":"H","text":"T"},{"id":"x","state":"brandNew"}]},"notices":[{"id":"n","kind":"heat","title":"Hot","text":"97","at":5}]}"#.utf8)))
+check("a trip keeps the phone listening", trip.needsWatching && !trip.isBusy && trip.away?.steps.map(\.state) == [.doing, .failed] && trip.notices == [MacNotice(id: "n", kind: "heat", title: "Hot", text: "97", at: 5)])
+check("an older Mac app has no away mode", state.away == nil && state.notices.isEmpty)
+func condition(_ json: String) -> String { Wire.state(Wire.object(Data(json.utf8))).condition }
+check("a closed Mac on battery says so", condition(#"{"readiness":{"awake":true},"battery":45,"lidClosed":true}"#) == "Lid closed. Battery 45%")
+check("a nearly empty one warns", condition(#"{"readiness":{"awake":true},"battery":14,"lidClosed":true}"#) == "Lid closed. Battery 14%, sleeps soon")
+check("a closed Mac on power is awake", condition(#"{"readiness":{"awake":true,"power":true},"battery":80,"lidClosed":true}"#) == "Lid closed, still awake")
+check("an open one shows its battery", condition(#"{"readiness":{"awake":true},"battery":45}"#) == "On battery, 45%")
+check("an older Mac app still reads well", condition(#"{"readiness":{"awake":true}}"#) == "Running on battery" && condition(#"{"readiness":{"awake":true,"power":true}}"#) == "Awake and connected")
 check("unknown modes can't be prompted", state.sessions[0].mode == .blocked && state.sessions[0].status == .idle && state.sessions[0].error == nil)
 let two = Wire.state(Wire.object(Data(#"{"sessions":[{"id":"a","promptMode":"direct","closed":true},{"id":"b","promptMode":"copy","note":"Why"}]}"#.utf8))).sessions
 check("closed sessions and reasons", two.map(\.closed) == [true, false] && two.map(\.note) == [nil, "Why"])
@@ -266,6 +275,21 @@ if CommandLine.arguments.count == 3, let port = Int(CommandLine.arguments[1]) {
     check("a Mac that's gone is noticed", gone == ScreenLink.dropped)
     let stranger = await MacApi(host: "127.0.0.1", port: port, token: "wrong").screen(width: 1280, sound: false).run(show: { _ in }, onSize: { _, _ in }, onStats: { _ in }, onNotice: { _ in })
     check("an unpaired phone gets no picture: \(stranger ?? "")", stranger != nil && stranger != ScreenLink.dropped)
+    if case .ok(let json) = await mac.health() { let h = Wire.health(json); check("the Mac says how hard it works", h.memory > 0 && h.memoryTotal > 1e9 && !h.largest.isEmpty) } else { check("the Mac says how hard it works", false) }
+    // This server only pretends, so the Mac's lid, power and Wi-Fi stay as they are.
+    _ = await mac.away(true)
+    let trips = Task { () -> [MacState] in
+        var seen: [MacState] = []
+        try? await mac.events(nil, quiet: true) { event in
+            if case .state(let one) = event { seen.append(one); if !one.notices.isEmpty { withUnsafeCurrentTask { $0?.cancel() } } }
+        }
+        return seen
+    }
+    let limit = Task { if (try? await Task.sleep(for: .seconds(6))) != nil { trips.cancel() } }
+    let ready = await trips.value.last
+    limit.cancel()
+    check("starting a trip ends with a notice", ready?.away?.on == true && ready?.notices.first?.title.contains("You can close your Mac") == true)
+    _ = await mac.away(false)
     if case .ok = await mac.unlock("not a real password") { check("unlocking is accepted", true) } else { check("unlocking is accepted", false) }
     try? await Task.sleep(for: .seconds(1))
     if case .refused(let status, _) = await mac.unlock("not a real password") { check("an unlocked Mac types nothing", status == 409) } else { check("an unlocked Mac types nothing", false) }

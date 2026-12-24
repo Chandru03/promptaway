@@ -57,6 +57,90 @@ do {
     check("the request's text stays on the Mac", a.quiet.approvals.count == 1 && a.quiet.approvals[0].detail.isEmpty && a.quiet.approvals[0].summary.isEmpty)
 }
 
+// Working with the lid closed, and when to let the Mac sleep after all
+do {
+    func pause(_ battery: Int?, plugged: Bool = false, heat: ProcessInfo.ThermalState = .nominal, before: LidStatus.Pause? = nil) -> LidStatus.Pause? {
+        LidStatus.pause(PowerSource(plugged: plugged, battery: battery), heat: heat, before: before)
+    }
+    check("a closed Mac works on battery", pause(45) == nil && pause(11) == nil)
+    check("until the battery is nearly empty", pause(10) == .battery && pause(3) == .battery)
+    check("an almost empty one works on power", pause(3, plugged: true) == nil && pause(3, plugged: true, before: .battery) == nil)
+    check("it doesn't switch back and forth around the limit", pause(12, before: .battery) == .battery && pause(15, before: .battery) == nil)
+    check("a very hot Mac may sleep, also on power", pause(90, plugged: true, heat: .critical) == .heat && pause(90, heat: .serious) == nil)
+    check("and works again once it has cooled down", pause(90, heat: .serious, before: .heat) == .heat && pause(90, heat: .fair, before: .heat) == nil)
+    var a = Snapshot(), b = Snapshot()
+    a.battery = 50; b.battery = 49; b.lidClosed = true
+    check("the battery doesn't wake a phone in a pocket", a.quiet == b.quiet && a != b)
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("promptaway-lid-\(getpid())")
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    check("away mode is off until someone asks", Store(folder: folder).state.away == nil)
+    // Only the half that leaves macOS's switch alone: this may run on a closed Mac that must stay awake.
+    let lock = folder.appendingPathComponent("lid.lock").path, claim = open(lock, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+    flock(claim, LOCK_EX)
+    let watcher = Process(), line = Pipe()
+    watcher.executableURL = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("PromptawayLid")
+    watcher.arguments = [lock, "0"]
+    watcher.standardInput = line
+    try? watcher.run()
+    usleep(200_000)
+    check("the lid's guard waits while Promptaway runs", watcher.isRunning)
+    try? line.fileHandleForWriting.close()
+    watcher.waitUntilExit()
+    check("and leaves the lid alone when a new copy took over", watcher.terminationStatus == 3)
+    close(claim)
+    try? FileManager.default.removeItem(at: folder)
+}
+
+// Away mode
+do {
+    typealias Row = Hotspot.Row
+    func row(_ role: String, _ id: String = "", _ words: String = "") -> Row { Row(role: role, id: id, words: words) }
+    let header = [row("AXStaticText", "wifi-header"), row("AXCheckBox", "wifi-header", "Wi-Fi")], known = [row("AXHeading", "", "Known Networks"), row("AXCheckBox", "wifi-network-Office", "Office")]
+    check("the phone under its heading is chosen", Hotspot.pick(header + [row("AXHeading", "", "Personal Hotspot"), row("AXCheckBox", "x", "My iPhone")] + known) == 3)
+    check("one that's named a hotspot too", Hotspot.pick(header + known + [row("AXCheckBox", "wifi-hotspot-abc", "My iPhone")]) == 4)
+    check("an ordinary network never is", Hotspot.pick(header + known) == nil && Hotspot.pick(header + [row("AXHeading", "", "Personal Hotspot")] + known) == nil)
+    check("an iPhone's hotspot is known by its addresses", Hotspot.isHotspot("172.20.10.4") && !Hotspot.isHotspot("172.20.1.4"))
+    check("a trip survives our restart but not the Mac's", AwayMode.continues(.init(since: 100, wasClosed: true), booted: 50) && !AwayMode.continues(.init(since: 100, wasClosed: true), booted: 150))
+
+    let custom = "Battery Power:\n Sleep On Power Button 1\n lowpowermode         1\nAC Power:\n lowpowermode         0\n"
+    check("Low Power Mode is read for battery and charger", LowPower.parse(custom) == LowPower(battery: 1, charger: 0) && !LowPower.parse(custom).isOn && LowPower(battery: 1, charger: 1).isOn && !LowPower().isOn)
+    check("only listed power commands get through", !PowerPermission.pmset("-a sleep 0") && !PowerPermission.pmset("-a disablesleep 1; id") && PowerPermission.commands.count == 8)
+    // macOS's own checkers, on copies: a broken rule file could lock a person out of sudo.
+    let copies = FileManager.default.temporaryDirectory.appendingPathComponent("promptaway-rule-\(getpid())")
+    try? FileManager.default.createDirectory(at: copies, withIntermediateDirectories: true)
+    let ruleCopy = copies.appendingPathComponent("rule"), resetCopy = copies.appendingPathComponent("reset.plist")
+    try? PowerPermission.ruleText(user: getuid()).write(to: ruleCopy, atomically: true, encoding: .utf8)
+    try? PowerPermission.resetText.write(to: resetCopy, atomically: true, encoding: .utf8)
+    check("the rule is valid", PowerPermission.run("/usr/sbin/visudo", ["-cf", ruleCopy.path], limit: 10).ok)
+    check("so is the job that resets it", PowerPermission.run("/usr/bin/plutil", ["-lint", resetCopy.path], limit: 10).ok)
+    check("and the script that adds both", PowerPermission.run("/bin/sh", ["-n", "-c", PowerPermission.installScript(user: getuid())], limit: 10).ok)
+    try? FileManager.default.removeItem(at: copies)
+
+    var watch = StressWatch(), busy = Health(), hot = Health(), calm = Health()
+    busy.cpu = 97; hot.heat = 2; calm.cpu = 80
+    let start = Date()
+    check("a busy moment isn't worth a notification", watch.look(busy, at: start).isEmpty && watch.look(busy, at: start + 60).isEmpty)
+    check("two busy minutes are", watch.look(busy, at: start + 121) == [.cpu])
+    check("it's said once", watch.look(busy, at: start + 600).isEmpty && watch.look(calm, at: start + 630).isEmpty && watch.look(busy, at: start + 900).isEmpty)
+    calm.cpu = 20
+    check("and again after it was calm", watch.look(calm, at: start + 1000).isEmpty && watch.look(busy, at: start + 1010).isEmpty && watch.look(busy, at: start + 1140) == [.cpu])
+    check("macOS slowing down for heat is said at once", watch.look(hot, at: start + 1200) == [.heat])
+    var full = Health(); full.memory = 93; full.largest = [.init(name: "node", cpu: 0, memory: 3_221_225_472)]
+    check("the notice names the program", Stress.memory.notice(full).text == "93% is in use. node is using the most, 3.0 GB.")
+    var here = Snapshot(), trip = Snapshot()
+    trip.away.on = true
+    check("a phone in a pocket hears of a trip", here.quiet != trip.quiet)
+    here.away.on = true; here.notices = [Notice(id: "1", kind: "heat", title: "Hot", text: "", at: 0)]
+    check("and of a hot Mac", here.quiet != trip.quiet)
+
+    let meter = HealthMeter(), wait = DispatchSemaphore(value: 0)
+    var now = Health()
+    meter.read { now = $0; wait.signal() }
+    wait.wait()
+    check("this Mac's health can be read", now.memoryTotal > 0 && now.memory > 5 && now.memory <= 100 && (0...100).contains(now.cpu) && !now.largest.isEmpty)
+    print("        cpu \(now.cpu)%, memory \(now.memory)%, swap \(Stress.size(now.swap)), pressure \(now.pressure), \(now.temperature.map { "\($0) °C" } ?? "no temperature"), heat \(now.heat), most \(now.busiest.first?.name ?? "-")")
+}
+
 // Unlocking: the password is typed with ordinary keys wherever the US layout has them
 check("lower and upper case keys", InputControl.keys["a"].map { $0 == (0, false) } == true && InputControl.keys["A"].map { $0 == (0, true) } == true)
 check("symbols need shift where they should", InputControl.keys["!"].map { $0 == (18, true) } == true && InputControl.keys["/"].map { $0 == (44, false) } == true && InputControl.keys["\\"].map { $0 == (42, false) } == true)

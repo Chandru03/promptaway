@@ -41,6 +41,9 @@ struct MacApi {
     func unlock(_ password: String) async -> Reply { await post("/api/unlock", ["password": password]) }
     /// The Mac's screen, with taps and keys going back the other way.
     func screen(width: Int, sound: Bool) -> ScreenLink { ScreenLink(host: host, port: port, token: token ?? "", width: width, sound: sound) }
+    /// The Mac answers before it changes networks, because that cuts the connection.
+    func away(_ on: Bool) async -> Reply { await post("/api/away", ["on": on]) }
+    func health() async -> Reply { await call(request("/api/health", timeout: 10)) }
     func stop(_ id: String) async -> Reply { await post("/api/sessions/\(Self.safe(id))/stop", [:]) }
     func answer(_ id: String, _ body: Wire.Object) async -> Reply { await post("/api/approvals/\(Self.safe(id))", body) }
     func change(_ id: String, _ picks: Picks) async -> Reply { await post("/api/sessions/\(Self.safe(id))/setup", picks.body) }

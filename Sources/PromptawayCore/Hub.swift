@@ -14,6 +14,8 @@ public final class Hub: @unchecked Sendable {
         public var claudeFound = true, claudeOutdated = false
         public var serverError: String?
         public var editor = EditorSetup.Status.notInstalled
+        public var lid = LidStatus()
+        public var joinsHotspot = true
         public init() {}
     }
 
@@ -24,6 +26,8 @@ public final class Hub: @unchecked Sendable {
     let store: Store
     private let cli = ClaudeCLI()
     private let awake = AwakeKeeper()
+    private let lid: LidKeeper
+    let away: AwayMode
     private let pathMonitor = NWPathMonitor()
     private var server: HTTPServer?
     private let webFolder: URL
@@ -71,6 +75,8 @@ public final class Hub: @unchecked Sendable {
     public init(webFolder: URL, store: Store = Store()) {
         self.webFolder = webFolder
         self.store = store
+        lid = LidKeeper(queue: queue, folder: store.folder)
+        away = AwayMode(queue: queue, lid: lid)
         port = ProcessInfo.processInfo.environment["PROMPTAWAY_PORT"].flatMap(UInt16.init) ?? 4587
     }
 
@@ -82,12 +88,17 @@ public final class Hub: @unchecked Sendable {
         let center = DistributedNotificationCenter.default()
         for (name, locked) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
             lockWatchers.append(center.addObserver(forName: Notification.Name(name), object: nil, queue: nil) { [weak self] _ in
-                self?.queue.async { self?.screenLocked = locked; self?.publish() }
+                self?.queue.async { self?.screenLocked = locked; if !locked { self?.away.unlocked() }; self?.publish() }
             })
         }
         queue.async { [self] in
             addresses = .current()
             awake.set(store.state.available)
+            lid.onChange = { [weak self] in self?.away.lidChanged(); self?.publish() }
+            away.onChange = { [weak self] in self?.publish() }
+            away.onSave = { [weak self] in self?.store.state.away = $0; self?.store.save() }
+            away.joinsHotspot = store.state.joinsHotspot != false
+            away.resume(store.state.away)
             for (pid, id) in store.state.running ?? [:] { if let pid = Int32(pid), Processes.isOurs(pid) { own[pid] = id } }
             editor = EditorSetup.status(home: store.folder)
             if editor == .on { EditorSetup.installLauncher(home: store.folder) }     // the app may have moved
@@ -109,8 +120,11 @@ public final class Hub: @unchecked Sendable {
             ticker = timer
             publish()
         }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: nil) { [weak self] _ in
+            self?.queue.async { self?.away.sleeps() }
+        }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: nil) { [weak self] _ in
-            self?.queue.async { self?.restartServer(); self?.networkChanged(); self?.refreshList() }
+            self?.queue.async { self?.away.woke(); self?.lid.update(); self?.restartServer(); self?.networkChanged(); self?.refreshList() }
         }
     }
 
@@ -120,6 +134,7 @@ public final class Hub: @unchecked Sendable {
             shared.values.forEach { $0.leave() }
             server?.stop()
             awake.set(false)
+            lid.leave()
             store.save()
         }
     }
@@ -130,6 +145,8 @@ public final class Hub: @unchecked Sendable {
         scanSaved()
         if store.state.available, server?.isReady != true { restartServer() }
         editor = EditorSetup.status(home: store.folder)
+        lid.update()         // macOS doesn't say when it clears the switch, so set it again
+        away.look()
         networkChanged()
         refreshList()
     }
@@ -163,6 +180,7 @@ public final class Hub: @unchecked Sendable {
             store.state.available = on
             store.save()
             awake.set(on)
+            if !on { away.stop(because: "the Mac isn't available any more") }
             if on { restartServer() } else {
                 listeners.values.forEach { $0.close() }
                 listeners = [:]
@@ -172,6 +190,29 @@ public final class Hub: @unchecked Sendable {
             publish()
         }
     }
+
+    /// Away mode: works with the lid closed, saves power and joins the iPhone's hotspot, until the person is back.
+    public func setAway(_ on: Bool) {
+        queue.async { [self] in
+            if on { if store.state.available { away.start() } } else { away.stop(because: "someone switched it off") }
+            publish()
+        }
+    }
+
+    public func setJoinsHotspot(_ on: Bool) {
+        queue.async { [self] in
+            store.state.joinsHotspot = on
+            store.save()
+            away.joinsHotspot = on
+            publish()
+        }
+    }
+
+    /// The person allowed or took back changing power settings.
+    public func powerPermissionChanged() { queue.async { [self] in away.permissionChanged(); publish() } }
+
+    /// Calls back on the main queue.
+    public func readHealth(_ done: @escaping (Health) -> Void) { away.meter.read { health in DispatchQueue.main.async { done(health) } } }
 
     public func setAllowLocalNetwork(_ on: Bool) {
         queue.async { [self] in
@@ -469,7 +510,12 @@ public final class Hub: @unchecked Sendable {
         result.editorConnected = editor == .on
         result.readiness.awake = awake.isHeld
         result.locked = screenLocked
-        result.readiness.power = Power.isPluggedIn
+        result.readiness.power = lid.power.plugged
+        result.readiness.lid = lid.status.holds && lid.status.sure
+        result.battery = lid.power.battery
+        result.lidClosed = lid.status.closed
+        result.away = away.status
+        result.notices = away.notices
         result.readiness.restart = restartsAutomatically
         result.readiness.reachable = store.state.available && addresses.tailscale != nil && serverError == nil
         result.sessions = sessions()
@@ -481,6 +527,12 @@ public final class Hub: @unchecked Sendable {
     private func folder(for path: String) -> String? {
         let known = Set(listed.map(\.cwd) + store.state.sessions.map(\.cwd) + closed.map(\.cwd))
         return known.first { $0 == path || ($0 as NSString).abbreviatingWithTildeInPath == path }
+    }
+
+    /// With the lid closed and no other display, macOS has no picture to share.
+    var hasNoScreen: Bool {
+        var count: UInt32 = 0
+        return !InputControl.testing && lid.status.closed && (CGGetOnlineDisplayList(0, nil, &count) != .success || count == 0)
     }
 
     static func isScreenLocked() -> Bool {
@@ -518,6 +570,8 @@ public final class Hub: @unchecked Sendable {
             state.claudeOutdated = claudeOutdated
             state.serverError = serverError
             state.editor = editor
+            state.lid = lid.status
+            state.joinsHotspot = away.joinsHotspot
             guard state != lastSent else { return }
             if state.snapshot != lastSent?.snapshot {
                 broadcast(["type": "state", "state": Hub.object(state.snapshot)]) { !$0.quiet }

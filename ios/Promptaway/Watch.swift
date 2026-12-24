@@ -16,6 +16,8 @@ final class Watch: NSObject, UNUserNotificationCenterDelegate {
 
     /// A notification was tapped: the session to show, or nothing for the list.
     var onOpen: (String?) -> Void = { _ in }
+    var onMac: () -> Void = {}
+    var wasTold: (String) -> Bool = { _ in false }, told: (String) -> Void = { _ in }
 
     private var api: MacApi?
     private var job: Task<Void, Never>?, ending: Task<Void, Never>?
@@ -128,7 +130,8 @@ final class Watch: NSObject, UNUserNotificationCenterDelegate {
     private func update(_ mac: MacState) async {
         guard !Task.isCancelled else { return }
         await tell(mac.approvals)
-        if mac.isBusy { ending?.cancel(); ending = nil }
+        _ = await tell(mac.notices)
+        if mac.needsWatching { ending?.cancel(); ending = nil }
         else if ending == nil { ending = Task { if (try? await Task.sleep(for: .seconds(Self.linger))) != nil { finish() } } }
     }
 
@@ -151,7 +154,28 @@ final class Watch: NSObject, UNUserNotificationCenterDelegate {
         try? await Self.center.add(UNNotificationRequest(identifier: Self.alert, content: content, trigger: nil))
     }
 
+    /// What the Mac itself says, also while the app is in front. Each notice is told once. Returns those that couldn't be shown.
+    func tell(_ notices: [MacNotice]) async -> [MacNotice] {
+        var unseen: [MacNotice] = []
+        for one in notices where !wasTold(one.id) {
+            told(one.id)
+            guard Date().timeIntervalSince1970 - one.at < 15 * 60 else { continue }        // old news
+            guard await Self.center.notificationSettings().authorizationStatus == .authorized else { unseen.append(one); continue }
+            let content = UNMutableNotificationContent()
+            content.title = one.title; content.body = one.text; content.sound = .default
+            content.userInfo = ["mac": true]
+            try? await Self.center.add(UNNotificationRequest(identifier: "mac." + one.kind, content: content, trigger: nil))
+        }
+        return unseen
+    }
+
+    /// Questions are already on screen while the app is in front. What the Mac says isn't.
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        notification.request.content.userInfo["mac"] as? Bool == true ? [.banner, .list, .sound] : []
+    }
+
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        if response.notification.request.content.userInfo["mac"] as? Bool == true { return await MainActor.run { onMac() } }
         let session = response.notification.request.content.userInfo["session"] as? String
         await MainActor.run { onOpen(session) }
     }

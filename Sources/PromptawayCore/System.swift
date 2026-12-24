@@ -1,5 +1,4 @@
 import Foundation
-import IOKit.ps
 import IOKit.pwr_mgt
 
 /// Where this Mac can be reached.
@@ -9,9 +8,11 @@ public struct Addresses: Equatable, Sendable {
 
     public init(tailscale: String? = nil, local: String? = nil) { self.tailscale = tailscale; self.local = local }
 
-    public static func current() -> Addresses {
+    public static func current() -> Addresses { pick(from: all()) }
+
+    static func all() -> [(name: String, address: String)] {
         var head: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&head) == 0 else { return Addresses() }
+        guard getifaddrs(&head) == 0 else { return [] }
         defer { freeifaddrs(head) }
         var found: [(name: String, address: String)] = []
         for pointer in sequence(first: head, next: { $0?.pointee.ifa_next }) {
@@ -21,7 +22,7 @@ public struct Addresses: Equatable, Sendable {
             guard getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
             found.append((String(cString: entry.ifa_name), String(cString: host)))
         }
-        return pick(from: found)
+        return found
     }
 
     /// Other VPNs, such as ExpressVPN, also use 100.64.0.0/10. Only Tailscale also has an address
@@ -65,7 +66,7 @@ public enum AccessPolicy {
     }
 }
 
-/// Stops idle sleep. The display may still turn off. Closing the lid still sleeps the Mac, unless it has power and an external display.
+/// Stops idle sleep. The display may still turn off. Closing the lid is LidKeeper's job.
 final class AwakeKeeper {
     private var assertion: IOPMAssertionID = 0
     private(set) var isHeld = false
@@ -79,13 +80,5 @@ final class AwakeKeeper {
             IOPMAssertionRelease(assertion)
             isHeld = false
         }
-    }
-}
-
-enum Power {
-    static var isPluggedIn: Bool {
-        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
-              let type = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue() else { return true }
-        return (type as String) == kIOPMACPowerKey
     }
 }

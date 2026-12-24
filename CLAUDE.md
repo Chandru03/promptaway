@@ -44,8 +44,9 @@ XCTest and Swift Testing need full Xcode, so checks are a plain executable for n
 
 - `Sources/PromptawayCore`: everything except the interface. `Hub` owns all state on one serial queue. `Runner` is one `claude` process. `Transcript` is the only place that knows the conversation file format. `API` and `HTTPServer` serve phones.
 - `Sources/PromptawayBridge`: started by VS Code, once per conversation. `SharedSession` is the app's end of it, and `EditorSetup` edits VS Code's setting.
+- `Sources/PromptawayLid`: runs only during a trip, and lets the lid put the Mac to sleep again if the app is gone. In the core, `Lid.swift` is the app's end, `Away.swift` is away mode, `PowerPermission.swift` is the one approval it needs, and `Health.swift` measures the Mac.
 - `android/`: the Android app. `AppModel.kt` holds the state, and `Conversation.kt` is a pure reducer.
-- `ios/`: the iPhone and iPad app in SwiftUI. Files mirror the Android ones by name, so change both together. `Reach.swift` works out why the Mac is out of reach. `Remote.swift` is the Mac's screen without any interface, `Player.swift` decodes, `Screen.swift` and `Deck.swift` draw.
+- `ios/`: the iPhone and iPad app in SwiftUI. Files mirror the Android ones by name, so change both together. `Reach.swift` works out why the Mac is out of reach. `Remote.swift` is the Mac's screen without any interface, `Player.swift` decodes, `Screen.swift` and `Deck.swift` draw. `Mac.swift` is away mode and Mac health.
 - `Sources/Promptaway`: the SwiftUI menu bar app. Colours and motion are in `Theme.swift`.
 - `web/`: the phone page. Plain HTML, CSS and JavaScript with no build step. Colours match `Theme.swift`.
 

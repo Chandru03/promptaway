@@ -46,6 +46,9 @@ final class API {
             key = hub.addListener(.init(device: device.id, session: quiet ? nil : request.query["session"], quiet: quiet, send: { [weak connection] in connection?.sendEvent($0) },
                                         close: { [weak connection] in connection?.close() }))
         case ("GET", "screen", 1):
+            guard !hub.hasNoScreen else {
+                return connection.respond(409, json: ["error": "Your Mac’s lid is closed, so it has no screen to show. Your sessions still work. To see the screen, someone has to open the lid."])
+            }
             guard ScreenShare.allowed else {
                 ScreenShare.ask()
                 return connection.respond(403, json: ["error": "Allow Promptaway to record your Mac’s screen. On the Mac, open System Settings, then Privacy & Security, then Screen & System Audio Recording, switch on Promptaway, and choose Quit & Reopen."])
@@ -53,6 +56,13 @@ final class API {
             screenStream(connection, width: Int(request.query["width"] ?? "") ?? 1600, acks: request.query["acks"] ?? "", audio: request.query["audio"] == "1")
         case ("GET", "sessions", 3) where parts[2] == "messages":
             hub.messages(parts[1]) { result in self.reply(connection, result.map { ["items": Hub.object($0)] }) }
+        case ("GET", "health", 1):
+            hub.away.meter.read { [queue = hub.queue] health in queue.async { connection.respond(200, json: Hub.object(health)) } }
+        case ("POST", "away", 1):
+            guard let on = body["on"] as? Bool else { return bad(connection) }
+            // Answer first: joining the hotspot, or falling asleep, cuts this connection.
+            connection.respond(200, json: ["ok": true])
+            hub.setAway(on)
         case ("POST", "unlock", 1):
             unlock(request, connection)
         case ("POST", "sessions", 1):

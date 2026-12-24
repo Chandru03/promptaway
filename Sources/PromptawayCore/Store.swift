@@ -16,6 +16,8 @@ public final class Store {
         var receiptOrder: [String] = []
         var available = true
         var allowLocalNetwork = false
+        var away: AwayMode.Saved?                // a trip that has begun and not ended
+        var joinsHotspot: Bool?                  // away mode also joins the iPhone's hotspot, unless this is false
         var picks: [String: Setup.Picks]?        // session id -> model, effort and mode, so it opens again the way it was
         var queues: [String: [QueuedPrompt]]?    // by session
         var moving: [String]?                    // sessions to take over when their turn ends

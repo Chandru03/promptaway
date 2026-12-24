@@ -136,12 +136,21 @@ const panes = (ready, off) => el('div', { class: 'window' + (off ? ' off' : ''),
 const subtitle = (s) => s.status === 'waitingAtMac' ? `${s.project}, waiting for an answer on your Mac`
   : s.status === 'needsYou' ? `${s.project}, waiting for your answer` : s.startedFromPhone ? `${s.project}, started from your phone` : s.project;
 
+// One line about the Mac while it's connected. The apps say the same.
+const condition = ({ readiness: ready, battery, lidClosed }) => {
+  if (!ready.power) {
+    const charge = battery == null ? '' : `${battery}%`;
+    if (lidClosed) return !charge ? 'Lid closed, on battery' : `Lid closed. Battery ${charge}${battery <= 20 ? ', sleeps soon' : ''}`;
+    return (charge ? `On battery, ${charge}` : 'Running on battery') + (ready.awake ? '' : '. May go to sleep');
+  }
+  return !ready.awake ? 'May go to sleep' : lidClosed ? 'Lid closed, still awake' : 'Awake and connected';
+};
+
 function render() {
   if (!$('gate').hidden || !state) return;
   banner();
   if (current) return renderChat();
   show('home');
-  const warnings = [!state.readiness.power && 'Running on battery', !state.readiness.awake && 'May go to sleep'].filter(Boolean);
   const groups = GROUPS.map(([name, kinds, css, closed]) => {
     const rows = state.sessions.filter((s) => kinds.includes(s.status) && !!s.closed === !!closed);
     return rows.length ? el('section', { class: 'group ' + css }, el('h2', {}, name), el('div', { class: 'rows' }, rows.map((s) =>
@@ -150,7 +159,7 @@ function render() {
   });
   $('home').replaceChildren(
     el('header', { class: 'mac' }, panes(state.readiness, !online), el('div', {}, el('h1', {}, state.macName),
-      el('p', {}, !online ? 'Reconnecting' : warnings.length ? warnings.join('. ') : 'Awake and connected'))),
+      el('p', {}, !online ? 'Reconnecting' : condition(state)))),
     ...groups.filter(Boolean),
     state.sessions.length ? '' : el('p', { class: 'note' }, 'No Claude Code sessions are open. Start one on your Mac and it will appear here.'),
     state.sessions.length ? el('button', { class: 'button lamp new', onclick: newSession }, 'New session') : '');

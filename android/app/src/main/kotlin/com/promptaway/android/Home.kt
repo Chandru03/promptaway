@@ -134,13 +134,7 @@ private fun Header(model: AppModel, onHide: (() -> Unit)?) {
         Column(Modifier.weight(1f)) {
             Text(mac?.macName ?: "Your Mac", maxLines = 2, overflow = TextOverflow.Ellipsis, style = if (onHide == null) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium)
             Text(
-                when {
-                    !model.online -> if (mac == null) "Connecting" else "Reconnecting"
-                    !ready.power && !ready.awake -> "Running on battery. May go to sleep"
-                    !ready.power -> "Running on battery"
-                    !ready.awake -> "May go to sleep"
-                    else -> "Awake and connected"
-                }, color = palette.soft, style = MaterialTheme.typography.bodyMedium)
+                if (mac == null) "Connecting" else if (model.online) mac.condition else "Reconnecting", color = palette.soft, style = MaterialTheme.typography.bodyMedium)
         }
         if (onHide != null) IconButton(onHide, Modifier.offset(x = 12.dp)) { Icon(painterResource(R.drawable.panel), "Hide sessions") }
         Box {

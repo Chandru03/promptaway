@@ -121,6 +121,6 @@ private struct Bar: View {
     }
 }
 
-private struct Card: ViewModifier {
+struct Card: ViewModifier {
     func body(content: Content) -> some View { content.padding(16).frame(maxWidth: .infinity, alignment: .leading).background(Theme.low, in: RoundedRectangle(cornerRadius: 20, style: .continuous)) }
 }

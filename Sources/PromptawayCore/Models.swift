@@ -74,6 +74,7 @@ public struct Readiness: Codable, Equatable, Sendable {
     public var power = false
     public var restart = false
     public var reachable = false
+    public var lid = false               // closing the lid won't stop anything. Not one of the four.
     public init() {}
     public var count: Int { [awake, power, restart, reachable].filter { $0 }.count }
 }
@@ -83,6 +84,10 @@ public struct Snapshot: Codable, Equatable, Sendable {
     public var editorConnected = false   // VS Code shares the sessions it starts
     public var readiness = Readiness()
     public var locked = false            // the Mac's screen is locked
+    public var battery: Int?             // percent, nil without a battery
+    public var lidClosed = false
+    public var away = AwayStatus()
+    public var notices: [Notice] = []
     public var sessions: [SessionInfo] = []
     public var approvals: [Approval] = []
     public init() {}
@@ -91,6 +96,8 @@ public struct Snapshot: Codable, Equatable, Sendable {
     var quiet: Snapshot {
         var result = Snapshot()
         result.macName = macName
+        result.away.on = away.on             // the phone keeps listening during a trip
+        result.notices = notices
         result.sessions = sessions.filter { !$0.closed }.map {
             SessionInfo(id: $0.id, title: $0.title, project: $0.project, path: "", status: $0.status, promptMode: $0.promptMode, startedFromPhone: $0.startedFromPhone,
                         updatedAt: 0, move: $0.move, queue: $0.queue.map { QueuedPrompt(id: $0.id, text: "", held: $0.held) })

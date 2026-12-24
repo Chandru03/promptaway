@@ -24,6 +24,8 @@ final class AppModel {
     var link: PairLink?
     /// A short message at the bottom of the screen.
     var notice: String?
+    /// Away mode and the Mac's health are on screen.
+    var showsMac = false
     /// Half-written prompts, kept per session.
     var typed: [String: String] = [:]
     /// The person was asked about notifications, and said no.
@@ -51,7 +53,10 @@ final class AppModel {
             MainActor.assumeIsolated { self?.rest?.cancel() }
         }
         network.start(queue: .main)
-        watch.onOpen = { [weak self] id in self?.closeScreen(); self?.open(id) }
+        watch.onOpen = { [weak self] id in self?.closeScreen(); self?.showsMac = false; self?.open(id) }
+        watch.onMac = { [weak self] in self?.closeScreen(); self?.showsMac = true }
+        watch.wasTold = { [storage] in storage.told.contains($0) }
+        watch.told = { [storage] in storage.told.append($0) }
     }
 
     #if DEBUG
@@ -108,7 +113,9 @@ final class AppModel {
             flush()
         }
         switch event {
-        case .state(let state): if state != mac { mac = state }
+        case .state(let state):
+            if state != mac { mac = state }
+            for one in await watch.tell(state.notices) { notice = one.title }      // notifications are off, so say it here
         case .items(let id, let items): if id == openId { await update { $0.added(items) } }
         case .draft(let id, let reset, let text): if id == openId { await update { $0.drafted(reset: reset, text) } }
         case .setup(let id, let new): if id == openId, new != setup { setup = new }
@@ -121,7 +128,7 @@ final class AppModel {
 
     /// The app is about to go out of sight. iOS only grants more time while the app is still in front.
     func leaving() {
-        guard let api, let mac, mac.isBusy || lastAct.timeIntervalSinceNow > -15 else { return }
+        guard let api, let mac, mac.needsWatching || lastAct.timeIntervalSinceNow > -15 else { return }
         watch.prepare(api, seen: mac.approvals.map(\.id))
     }
     func left() { watch.start() }
@@ -171,6 +178,22 @@ final class AppModel {
 
     /// Exists while the Mac's screen is open.
     private(set) var remote: Remote?
+    // MARK: Away mode
+
+    /// Says what went wrong, or nil.
+    func setAway(_ on: Bool) async -> String? {
+        switch await api?.away(on) {
+        case .ok: return nil
+        case .refused(let status, let message): return status == 404 ? "Update Promptaway on your Mac first." : message
+        case .offline, nil: return "Your Mac can’t be reached right now."
+        }
+    }
+    func health() async -> Health? {
+        guard online, case .ok(let json) = await api?.health() else { return nil }
+        return Wire.health(json)
+    }
+    var demoHealth: Health?
+
     func openScreen() { remote = Remote(sound: storage.macSound) { [storage] in storage.macSound = $0 } }
     func closeScreen() { remote = nil }
     /// Asks for about the width of this screen, so text stays sharp.

@@ -12,15 +12,15 @@ enum Demo {
     /// Draws every screen to PNG files, then quits.
     @MainActor static func draw(to folder: String, in scene: UIWindowScene) async {
         let phone = CGSize(width: 430, height: 932), wide = CGSize(width: 1024, height: 768)
-        let shots: [(String, CGSize, UIUserInterfaceStyle)] = ["pair", "link", "home", "chat", "ask", "question", "move", "busy", "queue", "closed", "offline", "mode", "model", "agents", "skills", "match", "usage", "keys", "trackpad", "more", "locked", "refused"].map { ($0, phone, .light) }
-            + ["home", "chat", "ask", "move", "queue", "model", "agents", "skills", "usage"].map { ($0, phone, .dark) } + ["home", "ask", "hidden", "keys"].map { ($0, wide, .light) } + ["keys"].map { ($0, CGSize(width: 932, height: 430), .light) }
+        let shots: [(String, CGSize, UIUserInterfaceStyle)] = ["pair", "link", "home", "lid", "mac", "trip", "chat", "ask", "question", "move", "busy", "queue", "closed", "offline", "mode", "model", "agents", "skills", "match", "usage", "keys", "trackpad", "more", "locked", "refused"].map { ($0, phone, .light) }
+            + ["home", "trip", "chat", "ask", "move", "queue", "model", "agents", "skills", "usage"].map { ($0, phone, .dark) } + ["home", "ask", "hidden", "keys"].map { ($0, wide, .light) } + ["keys"].map { ($0, CGSize(width: 932, height: 430), .light) }
         // All at once, with time for the offline banner, which waits two seconds.
         let windows = shots.map { screen, size, style in
             let window = UIWindow(windowScene: scene)
             window.frame = CGRect(origin: .zero, size: size)
             window.overrideUserInterfaceStyle = style
             let sheet = SetupChips.Choices(rawValue: screen)
-            let view = Group { if let sheet { SetupDemo(which: sheet, setup: setup, agents: agents) } else if screen == "usage" { ScrollView { UsageView(usage: usage, problem: nil, looking: false) {}.padding(.init(top: 28, leading: 20, bottom: 24, trailing: 20)) }.background(Theme.surface) } else if ["keys", "trackpad", "more", "locked", "refused"].contains(screen) { MacScreen(remote: remote(screen), mode: screen == "trackpad" ? .trackpad : .keys, more: screen == "more") } else { Root() } }
+            let view = Group { if let sheet { SetupDemo(which: sheet, setup: setup, agents: agents) } else if screen == "mac" || screen == "trip" { MacSheet().background(Theme.surface) } else if screen == "usage" { ScrollView { UsageView(usage: usage, problem: nil, looking: false) {}.padding(.init(top: 28, leading: 20, bottom: 24, trailing: 20)) }.background(Theme.surface) } else if ["keys", "trackpad", "more", "locked", "refused"].contains(screen) { MacScreen(remote: remote(screen), mode: screen == "trackpad" ? .trackpad : .keys, more: screen == "more") } else { Root() } }
             window.rootViewController = UIHostingController(rootView: view.environment(model(screen)).foregroundStyle(Theme.ink).tint(Theme.dusk))
             window.isHidden = false
             return window
@@ -125,6 +125,13 @@ enum Demo {
         ]
         var state = MacState(macName: "Sam’s MacBook", readiness: Readiness(awake: true, power: true, restart: false, reachable: true), sessions: sessions)
         state.locked = screen == "locked"
+        state.away = Away()
+        if screen == "lid" || screen == "trip" {
+            state.away = Away(on: true, ready: screen == "lid", steps: [.init(id: "lid", state: .done, title: "Works with the lid closed", text: "Down to 10% battery."),
+                .init(id: "power", state: .done, title: "Low Power Mode", text: "On. The battery lasts longer and the Mac stays cooler."),
+                .init(id: "hotspot", state: screen == "lid" ? .done : .doing, title: "Your iPhone’s hotspot", text: screen == "lid" ? "Your Mac is connected to it." : "Looking for your iPhone")])
+        }
+        if screen == "lid" { state.readiness.power = false; state.battery = 45; state.lidClosed = true }
         if screen == "ask" { state.approvals = [ask] }
         if screen == "question" { state.approvals = [question] }
         let open = ["chat": "1", "ask": "1", "question": "1", "move": "4", "busy": "4", "queue": "1", "closed": "5", "hidden": "2", "skills": "3", "match": "3"][screen]
@@ -132,6 +139,9 @@ enum Demo {
         if screen == "skills" { model.typed["3"] = "/" }
         if screen == "match" { model.typed["3"] = "/re" }
         model.setDemo(listHidden: screen == "hidden")
+        let hot = screen == "mac"
+        model.demoHealth = Health(cpu: hot ? 96 : 34, memory: 71, memoryUsed: 12_200_000_000, memoryTotal: 17_179_869_184, temperature: hot ? 97 : 58, heat: 0, peakCpu: 97, peakMemory: 83, peakTemperature: 98,
+                                  busiest: [.init(name: "node", cpu: 61, memory: 0), .init(name: "Xcode", cpu: 12, memory: 0)], largest: [.init(name: "node", cpu: 0, memory: 3_100_000_000), .init(name: "Xcode", cpu: 0, memory: 1_900_000_000)])
         if screen == "pair" || screen == "link" { model.forgetDemo() }
         if screen == "link" { model.link = PairLink(host: "100.64.0.1", port: 4587, code: "demo-code") }
         return model

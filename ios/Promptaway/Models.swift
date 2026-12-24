@@ -33,10 +33,45 @@ struct Readiness: Equatable {
     var awake = false, power = false, restart = false, reachable = false
     var panes: [Bool] { [awake, power, restart, reachable] }
 }
+/// A trip with the Mac. The Mac writes the words, so every app says the same.
+struct Away: Equatable {
+    enum State: String { case doing, done, failed, setup }
+    struct Step: Identifiable, Equatable { var id: String, state: State, title: String, text: String }
+    var on = false, ready = false, steps: [Step] = []
+}
+/// Something the Mac wants to say that isn't a question from Claude: ready to be closed, or too hot.
+struct MacNotice: Identifiable, Equatable { var id: String, kind: String, title: String, text: String, at: Double }
+struct Health: Equatable {
+    struct Row: Equatable { var name: String, cpu: Int, memory: Double }
+    var cpu = 0, memory = 0, memoryUsed = 0.0, memoryTotal = 0.0, pressure = 1, temperature: Int?, heat = 0
+    var peakCpu = 0, peakMemory = 0, peakTemperature: Int?, busiest: [Row] = [], largest: [Row] = []
+}
 struct MacState: Equatable {
     var macName = "Your Mac", readiness = Readiness(), sessions: [Session] = [], approvals: [Approval] = []
     /// The Mac's screen is locked.
     var locked = false
+    /// Percent, or nil when the Mac has no battery or an older app.
+    var battery: Int?
+    var lidClosed = false
+    /// Nil when the Mac's app is older.
+    var away: Away?
+    var notices: [MacNotice] = []
+
+    /// Worth staying connected for while the app is out of sight.
+    var needsWatching: Bool { isBusy || away?.on == true }
+
+    /// One line about the Mac while it's connected.
+    var condition: String {
+        if !readiness.power {
+            let charge = battery.map { "\($0)%" }
+            if lidClosed, let battery, let charge, battery <= 20 { return "Lid closed. Battery \(charge), sleeps soon" }
+            if lidClosed { return charge.map { "Lid closed. Battery \($0)" } ?? "Lid closed, on battery" }
+            let text = charge.map { "On battery, \($0)" } ?? "Running on battery"
+            return readiness.awake ? text : "\(text). May go to sleep"
+        }
+        if !readiness.awake { return "May go to sleep" }
+        return lidClosed ? "Lid closed, still awake" : "Awake and connected"
+    }
 
     /// An agent is working, waiting for this phone, or about to start on a prompt that waits.
     var isBusy: Bool {
@@ -163,6 +198,14 @@ enum Wire {
     private static func flag(_ value: Any?) -> Bool { value as? Bool ?? false }
     private static func list(_ value: Any?) -> [Object] { value as? [Object] ?? [] }
 
+    static func health(_ json: Object) -> Health {
+        func rows(_ value: Any?) -> [Health.Row] { list(value).map { Health.Row(name: text($0["name"]), cpu: $0["cpu"] as? Int ?? 0, memory: $0["memory"] as? Double ?? 0) } }
+        func number(_ key: String) -> Int { json[key] as? Int ?? 0 }
+        return Health(cpu: number("cpu"), memory: number("memory"), memoryUsed: json["memoryUsed"] as? Double ?? 0, memoryTotal: json["memoryTotal"] as? Double ?? 0,
+                      pressure: number("pressure"), temperature: json["temperature"] as? Int, heat: number("heat"),
+                      peakCpu: number("peakCpu"), peakMemory: number("peakMemory"), peakTemperature: json["peakTemperature"] as? Int, busiest: rows(json["busiest"]), largest: rows(json["largest"]))
+    }
+
     static func state(_ json: Object) -> MacState {
         let ready = json["readiness"] as? Object ?? [:]
         return MacState(
@@ -187,7 +230,15 @@ enum Wire {
                                              many: flag(q["multiSelect"]))
                                 })
             }.unique(\.id),
-            locked: flag(json["locked"]))
+            locked: flag(json["locked"]), battery: json["battery"] as? Int, lidClosed: flag(json["lidClosed"]),
+            away: (json["away"] as? Object).map { a in
+                Away(on: flag(a["on"]), ready: flag(a["ready"]), steps: list(a["steps"]).compactMap { s in
+                    (s["id"] as? String).map { Away.Step(id: $0, state: Away.State(rawValue: text(s["state"])) ?? .failed, title: text(s["title"]), text: text(s["text"])) }
+                }.unique(\.id))
+            },
+            notices: list(json["notices"]).compactMap { n in
+                (n["id"] as? String).map { MacNotice(id: $0, kind: text(n["kind"]), title: text(n["title"]), text: text(n["text"]), at: n["at"] as? Double ?? 0) }
+            }.unique(\.id))
     }
 
     static func setup(_ json: Object) -> Setup {

@@ -38,7 +38,23 @@ enum class Move(val wire: String) { Ready("ready"), Busy("busy"), Pending("pendi
     val editorConnected: Boolean = false,
     /** The Mac's screen is locked. */
     val locked: Boolean = false,
+    /** Percent, or null when the Mac has no battery or an older app. */
+    val battery: Int? = null,
+    val lidClosed: Boolean = false,
 ) {
+    /** One line about the Mac while it's connected. */
+    val condition: String get() {
+        if (!readiness.power) {
+            val charge = battery?.let { "$it%" }
+            if (lidClosed && battery != null && battery <= 20) return "Lid closed. Battery $charge, sleeps soon"
+            if (lidClosed) return if (charge != null) "Lid closed. Battery $charge" else "Lid closed, on battery"
+            val text = if (charge != null) "On battery, $charge" else "Running on battery"
+            return if (readiness.awake) text else "$text. May go to sleep"
+        }
+        if (!readiness.awake) return "May go to sleep"
+        return if (lidClosed) "Lid closed, still awake" else "Awake and connected"
+    }
+
     /** An agent is working, waiting for this phone, or about to start on a prompt that waits. */
     val isBusy get() = approvals.isNotEmpty() || sessions.any { s ->
         s.mode == PromptMode.Direct && (s.status == Status.Working || s.status == Status.NeedsYou || s.move == Move.Pending || s.queue.any { it.held == null })
@@ -148,6 +164,8 @@ object Wire {
             readiness = Readiness(ready.optBoolean("awake"), ready.optBoolean("power"), ready.optBoolean("restart"), ready.optBoolean("reachable")),
             editorConnected = json.optBoolean("editorConnected"),
             locked = json.optBoolean("locked"),
+            battery = if (json.has("battery") && !json.isNull("battery")) json.optInt("battery") else null,
+            lidClosed = json.optBoolean("lidClosed"),
             sessions = json.optJSONArray("sessions").map { s ->
                 Session(
                     id = s.getString("id"), title = s.optString("title"), project = s.optString("project"), path = s.optString("path"),

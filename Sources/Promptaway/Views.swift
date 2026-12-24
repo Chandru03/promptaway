@@ -181,6 +181,7 @@ struct MainWindow: View {
                         switch model.page {
                         case .leave: LeavePage()
                         case .sessions: SessionsPage()
+                        case .health: HealthPage()
                         case .phones: PhonesPage()
                         }
                     }
@@ -210,7 +211,8 @@ struct Lookout: View {
             Text(!model.state.available ? "Off for now" : missing == 0 ? "Ready to leave" : missing == 1 ? "Almost ready" : "Not ready yet")
                 .font(.display).foregroundStyle(.white).contentTransition(.opacity)
             Text(!model.state.available ? "Your phone can't reach this Mac, and it may go to sleep." : model.state.serverError ??
-                 (missing == 0 ? "Keep the lid open. Your sessions are a tap away." : "\(missing) of 4 windows \(missing == 1 ? "is" : "are") still dark. Closing the lid can put your Mac to sleep."))
+                 (missing == 0 ? "\(model.state.lid.exists ? model.readiness.lid ? "You can close the lid. " : "Keep the lid open, or start away mode. " : "")Your sessions are a tap away." :
+                    "\(missing) of 4 windows \(missing == 1 ? "is" : "are") still dark. \(model.readiness.lid ? "You can close the lid." : "Closing the lid can put your Mac to sleep.")"))
                 .font(.text).foregroundStyle(.white.opacity(0.8)).fixedSize(horizontal: false, vertical: true).padding(.top, 6)
             Toggle("Available to your phone", isOn: Binding(get: { model.state.available }, set: { model.hub.setAvailable($0) }))
                 .toggleStyle(.switch).tint(Theme.lamp).font(.label).foregroundStyle(.white).padding(.top, 18)
@@ -231,7 +233,7 @@ struct LeavePage: View {
                 if !ready.awake { Button("Keep awake") { model.hub.setAvailable(true) }.buttonStyle(PillStyle(kind: .main)) }
             }
             CheckRow(symbol: "powerplug.fill", done: ready.power, title: "Plugged in",
-                     text: ready.power ? "Your Mac is on power." : "Connect the charger, or the battery may run out while you're away.") { EmptyView() }
+                     text: ready.power ? "Your Mac is on power." : "\(model.state.snapshot.battery.map { "The battery is at \($0)%. " } ?? "")Connect the charger, or it may run out while you're away.") { EmptyView() }
             CheckRow(symbol: "arrow.clockwise", done: ready.restart, title: "Comes back by itself",
                      text: model.restartNeedsApproval ? "Turn on Promptaway in Login Items to finish." :
                         ready.restart ? "Opens when you log in and restarts if it ever stops. After a full restart, someone still has to log in." : "Open Promptaway when you log in, and restart it if it ever stops.") {
@@ -243,6 +245,7 @@ struct LeavePage: View {
                         "Tailscale is a private, encrypted network between your own devices. Install it on this Mac and your phone, and sign in to the same account on both.") {
                 if !ready.reachable { Button("Get Tailscale") { NSWorkspace.shared.open(URL(string: "https://tailscale.com/download")!) }.buttonStyle(PillStyle(kind: .main)) }
             }
+            if model.state.lid.exists { AwaySection().padding(.top, 10) }
             if let problem = model.problem { Text(problem).font(.text).foregroundStyle(Theme.bad).padding(.top, 10) }
             if model.state.devices.isEmpty {
                 HStack {
@@ -252,6 +255,128 @@ struct LeavePage: View {
                 .padding(.top, 16)
             }
         }
+    }
+}
+
+/// One trip with the Mac: started by hand each time, and over when the person is back.
+struct AwaySection: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        let away = model.state.snapshot.away
+        VStack(spacing: 3) {
+            CheckRow(symbol: "figure.walk", done: away.on, title: "Away mode", first: true, last: false, text: text(away)) {
+                if model.state.available { Button(away.on ? "End" : "Start") { model.hub.setAway(!away.on) }.buttonStyle(PillStyle(kind: away.on ? .quiet : .lamp)) }
+            }
+            ForEach(away.steps) { step in
+                HStack(spacing: 14) {
+                    Group {
+                        switch step.state {
+                        case .doing: ProgressView().controlSize(.small)
+                        case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.dusk)
+                        case .failed, .setup: Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Theme.bad)
+                        }
+                    }.font(.system(size: 17)).frame(width: 40)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(step.title).font(.label).foregroundStyle(Theme.ink)
+                        Text(step.text).font(.small).foregroundStyle(Theme.soft).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 9).background(Theme.low, in: UnevenRoundedRectangle.group(first: false, last: false))
+                .accessibilityElement(children: .combine)
+            }
+            if model.needsPower {
+                CheckRow(symbol: "lock.open", done: false, title: "Let it work with the lid closed", text: model.powerProblem ??
+                         "Allows Promptaway to stop sleep and use Low Power Mode, and nothing else. macOS asks for your password once. Without this, any notification can put a closed Mac to sleep.") {
+                    Button("Allow") { model.setPower(allowed: true) }.buttonStyle(PillStyle(kind: .main)).disabled(model.askingForPower)
+                }
+            }
+            if model.state.joinsHotspot, model.needsAccess {
+                CheckRow(symbol: "personalhotspot", done: false, title: "Let it join your iPhone's hotspot", text: "Allow Promptaway under Accessibility, so it can choose your iPhone in the Wi-Fi menu.") {
+                    Button("Allow") { model.askForAccess() }.buttonStyle(PillStyle(kind: .main))
+                }
+            }
+            HStack {
+                Toggle("Join my iPhone's hotspot when it starts", isOn: Binding(get: { model.state.joinsHotspot }, set: { model.hub.setJoinsHotspot($0) }))
+                    .toggleStyle(.checkbox).font(.text).foregroundStyle(Theme.ink)
+                Spacer()
+                if !model.needsPower {
+                    Button("Take back permission") { model.setPower(allowed: false) }.buttonStyle(.plain).font(.text).foregroundStyle(Theme.soft).disabled(model.askingForPower || model.state.snapshot.away.on)
+                        .help("Promptaway may no longer change sleep or Low Power Mode")
+                }
+            }
+            .padding(14).background(Theme.low, in: UnevenRoundedRectangle.group(first: false, last: true))
+        }
+        .onAppear { model.refreshAway() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.refreshAway() }
+    }
+
+    private func text(_ away: AwayStatus) -> String {
+        if !model.state.available { return "Make this Mac available to your phone first." }
+        if away.on { return "It ends when you open the lid and unlock your Mac. Don't put a working Mac in a closed bag: it can get very hot." }
+        return "For taking your Mac with you. Claude keeps working with the lid closed, also on battery. It saves power and joins your iPhone's hotspot. You can also start it on your phone."
+    }
+}
+
+/// How hard the Mac works. It measures only while this page is on screen, or during a trip.
+struct HealthPage: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if let health = model.health {
+                Meter(symbol: "cpu", title: "Processor", value: "\(health.cpu)%", share: Double(health.cpu) / 100, high: health.cpu >= 90, first: true, text: "Highest: \(health.peakCpu)%")
+                Meter(symbol: "memorychip", title: "Memory", value: "\(health.memory)%", share: Double(health.memory) / 100, high: health.memory >= 90 || health.pressure >= 4,
+                      text: "\(size(health.memoryUsed)) of \(size(health.memoryTotal)). Highest: \(health.peakMemory)%.\(health.swap > 1 << 30 ? " \(size(health.swap)) moved to the disk." : "")")
+                Meter(symbol: "thermometer.medium", title: "Temperature", value: health.temperature.map { "\($0) °C" } ?? "Not known", share: Double(health.temperature ?? 0) / 110,
+                      high: (health.temperature ?? 0) >= 95 || health.heat >= 2, last: true,
+                      text: health.heat >= 2 ? "macOS is slowing your Mac down to cool it." : health.peakTemperature.map { "Highest: \($0) °C, in the hottest part of the chip" } ?? "This Mac doesn't say how hot its chip is.")
+                HStack(alignment: .top, spacing: 10) {
+                    Programs(title: "Uses the processor most", rows: health.busiest.map { ($0.name, "\($0.cpu)%") })
+                    Programs(title: "Uses memory most", rows: health.largest.map { ($0.name, size($0.memory)) })
+                }.padding(.top, 10)
+                Text("During a trip, your phone is told when one of these stays high for two minutes, or at once when macOS slows down.")
+                    .font(.text).foregroundStyle(Theme.soft).padding(.top, 10).fixedSize(horizontal: false, vertical: true)
+            } else { Text("Measuring").font(.text).foregroundStyle(Theme.soft) }
+        }
+        .task {
+            while !Task.isCancelled { model.readHealth(); try? await Task.sleep(for: .seconds(3)) }
+        }
+    }
+    private func size(_ bytes: Int64) -> String { String(format: "%.1f GB", Double(bytes) / 1_073_741_824) }
+
+    private struct Programs: View {
+        var title: String, rows: [(String, String)]
+        var body: some View {
+            VStack(alignment: .leading, spacing: 7) {
+                Text(title).font(.label).foregroundStyle(Theme.soft)
+                ForEach(rows.indices, id: \.self) { index in
+                    HStack { Text(rows[index].0).lineLimit(1).truncationMode(.middle); Spacer(minLength: 8); Text(rows[index].1).monospacedDigit().foregroundStyle(Theme.soft) }.font(.text).foregroundStyle(Theme.ink)
+                }
+            }
+            .padding(14).frame(maxWidth: .infinity, alignment: .topLeading).background(Theme.low, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+    }
+}
+
+struct Meter: View {
+    var symbol: String, title: String, value: String, share: Double, high: Bool
+    var first = false, last = false
+    var text: String
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(systemName: symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(high ? Theme.surface : Theme.soft).frame(width: 40, height: 40)
+                .background(high ? Theme.bad : Theme.high, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline) { Text(title).font(.heading); Spacer(); Text(value).font(.heading).monospacedDigit().foregroundStyle(high ? Theme.bad : Theme.ink) }.foregroundStyle(Theme.ink)
+                GeometryReader { box in
+                    Capsule().fill(Theme.high)
+                    Capsule().fill(high ? Theme.bad : Theme.dusk).frame(width: max(6, box.size.width * min(1, max(0, share))))
+                }.frame(height: 6)
+                Text(text).font(.small).foregroundStyle(Theme.soft).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(14).background(Theme.low, in: UnevenRoundedRectangle.group(first: first, last: last))
+        .accessibilityElement(children: .combine)
     }
 }
 

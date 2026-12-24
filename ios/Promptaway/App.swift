@@ -73,6 +73,7 @@ private struct Panes: View {
     @State private var drag: CGFloat = 0
 
     var body: some View {
+        @Bindable var model = model
         VStack(spacing: 0) {
             if offline { OfflineBanner().transition(.move(edge: .top).combined(with: .opacity)) }
             GeometryReader { box in
@@ -91,6 +92,7 @@ private struct Panes: View {
             }
         }
         .animation(Theme.bouncy, value: offline)
+        .sheet(isPresented: $model.showsMac) { MacSheet() }
         // Waits a moment, so a quick reconnect when the app opens doesn't flash a warning.
         .task(id: model.online) {
             if model.online { offline = false } else if (try? await Task.sleep(for: .seconds(2))) != nil { offline = true }

@@ -25,6 +25,7 @@ struct Home: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 3) {
                 Header(onHide: onHide)
+                MacRow().padding(.top, 14)
                 ForEach(Self.groups, id: \.name) { group in
                     let rows = sessions.filter { group.kinds.contains($0.status) && $0.closed == group.closed }
                     if !rows.isEmpty {
@@ -75,7 +76,7 @@ private struct Header: View {
             LitWindow(ready: ready, on: model.online, size: onHide == nil ? 60 : 48)
             VStack(alignment: .leading, spacing: 0) {
                 Text(model.mac?.macName ?? "Your Mac").face(onHide == nil ? .title : .heading).lineLimit(2).accessibilityAddTraits(.isHeader)
-                Text(state(ready)).face(.medium).foregroundStyle(Theme.soft)
+                Text(state).face(.medium).foregroundStyle(Theme.soft)
             }.frame(maxWidth: .infinity, alignment: .leading)
             if let onHide {
                 Button(action: onHide) { Icon(.panel).frame(width: 24, height: 24).frame(width: 44, height: 48).contentShape(Rectangle()) }
@@ -83,6 +84,7 @@ private struct Header: View {
             }
             Menu {
                 Button("Plan usage") { usage = true }
+                if model.mac?.away != nil { Button("Away mode and Mac health") { model.showsMac = true } }
                 Button("Show Mac screen") { model.openScreen() }
                 if model.passwordSaved { Button("Forget your Mac’s password") { model.forgetPassword() } }
                 // iOS shows its own question only once. After that, only its settings can change it.
@@ -99,10 +101,9 @@ private struct Header: View {
         } message: { Text("Unsent prompts are deleted. To block this phone completely, also remove it under Phones on your Mac.") }
     }
 
-    private func state(_ ready: Readiness) -> String {
-        if !model.online { return model.mac == nil ? "Connecting" : "Reconnecting" }
-        if !ready.power { return ready.awake ? "Running on battery" : "Running on battery. May go to sleep" }
-        return ready.awake ? "Awake and connected" : "May go to sleep"
+    private var state: String {
+        guard let mac = model.mac else { return "Connecting" }
+        return model.online ? mac.condition : "Reconnecting"
     }
 }
 

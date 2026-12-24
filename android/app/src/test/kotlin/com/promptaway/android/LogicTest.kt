@@ -96,6 +96,12 @@ class LogicTest {
         val state = Wire.state(JSONObject("""{"macName":"M","readiness":{"awake":true},"sessions":[{"id":"1","title":"t","status":"brandNew","promptMode":"brandNew"}],
             "approvals":[{"id":"1:a","sessionId":"1","tool":"AskUserQuestion","detail":"","questions":[{"question":"Tea?","multiSelect":false,"options":[{"label":"Yes","description":null}]}]}]}"""))
         assertTrue(state.readiness.awake && !state.readiness.power)
+        fun condition(json: String) = Wire.state(JSONObject(json)).condition
+        assertEquals("Lid closed. Battery 45%", condition("""{"readiness":{"awake":true},"battery":45,"lidClosed":true}"""))
+        assertEquals("Lid closed. Battery 14%, sleeps soon", condition("""{"readiness":{"awake":true},"battery":14,"lidClosed":true}"""))
+        assertEquals("Lid closed, still awake", condition("""{"readiness":{"awake":true,"power":true},"battery":80,"lidClosed":true}"""))
+        assertEquals("On battery, 45%", condition("""{"readiness":{"awake":true},"battery":45}"""))
+        assertEquals("Running on battery", condition("""{"readiness":{"awake":true}}"""))
         assertEquals("unknown modes can't be prompted", PromptMode.Blocked, state.sessions.single().mode)
         assertNull(state.sessions.single().error)
         assertNull(state.approvals.single().questions!!.single().choices.single().description)
