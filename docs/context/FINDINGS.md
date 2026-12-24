@@ -59,6 +59,8 @@ Facts that took effort to learn. Checked on 2026-12-23 with Claude Code 2.1.312 
 - The bit rate the phone reports is what the Mac chose to send, not what the link can carry. We once read about 1 Mbit/s as the relay's limit. It wasn't measured.
 - **Never set a VideoToolbox property while holding a lock the encoder's callback needs.** It waits for the encoder, which waits for the lock. This froze the whole Mac app in a test, because it happened on the hub's queue. `hold.py` in the scratchpad now asks for `/api/state` all through a video test.
 - The encoder gives each frame the bits for the time since the last one. After a wait it makes a huge frame, which causes the next wait. Our own clock counts a pause as a 30th of a second at most. That took a scrolling window from about 6 to 20 fps up to about 50 on a 3.3 Mbit/s link.
+- Don't run several pretend phones at once while someone mirrors the Mac: they share its video encoder, slow the real picture, and make results vary a lot from run to run.
+- Confirmations that arrive bunched together made a 3.3 Mbit/s link look like 50. Count their bytes with the next one.
 - `DataRateLimits` had no visible effect with low-latency rate control.
 - The path to the Fold through the Amsterdam relay carried 3.1 to 3.4 Mbit/s (3 MB sent with `adb push`, three times).
 - The Fold's decoder (`c2.qti.avc.decoder.low_latency`) takes a new picture size from a key frame without a restart, given `KEY_MAX_WIDTH` and `KEY_MAX_HEIGHT`.

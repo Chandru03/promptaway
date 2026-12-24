@@ -32,17 +32,20 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         /// The newest real picture sent, and the newest one shown.
         var newest: UInt64 = 0, seen: UInt64 = 0
         /// What the link carries, in bits a second, from how long larger frames took to arrive. Small ones say nothing about it.
-        var speeds: [(at: Double, rate: Double)] = [], lastArrival = 0.0
+        var speeds: [(at: Double, rate: Double)] = [], lastArrival = 0.0, bunched = 0
         func carries(_ now: Double) -> Double? {
             let recent = speeds.suffix(9).filter { now - $0.at < 60 }.map(\.rate).sorted()
             return recent.count < 3 ? nil : recent[recent.count / 2]
         }
         mutating func measure(_ sent: (at: Double, bytes: Int), _ now: Double) {
-            defer { lastArrival = now }
-            guard sent.bytes >= 12_000 else { return }
             // Right behind another frame, it took the time since that one arrived. Otherwise, what's beyond an empty trip.
-            let took = lastArrival > sent.at + shortest / 2 ? now - lastArrival : now - sent.at - shortest
-            speeds.append((now, Double(sent.bytes) * 8 / max(took, 0.002)))
+            let behind = lastArrival > sent.at + shortest / 2, took = behind ? now - lastArrival : now - sent.at - shortest
+            // Confirmations that come bunched together say nothing by themselves. Their bytes count with the next one.
+            if behind, took < 0.008 { bunched += sent.bytes; return }
+            let bytes = sent.bytes + (behind ? bunched : 0)
+            bunched = 0; lastArrival = now
+            guard bytes >= 12_000 else { return }
+            speeds.append((now, Double(bytes) * 8 / max(took, 0.004)))
             if speeds.count > 30 { speeds.removeFirst() }
         }
         /// When each recent frame left, repeats included.
@@ -74,8 +77,12 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     /// The size the phone asked for. While a lot moves on a link that can't carry it, frames go out smaller, and once the
     /// screen rests a sharp one follows. Small changes, such as typing, stay sharp.
     private var full = (w: 0, h: 0), movingUntil = 0.0, lastOffer = 0.0
-    private var clock = 1.0, lastReal = 0.0
-    private var sessions: [Int: VTCompressionSession] = [:]      // one encoder for each width
+    private var clocks: [Int: (clock: Double, real: Double)] = [:]
+    private var sessions: [Int: VTCompressionSession] = [:]      // by width, and a separate one for movement (see `lane`)
+    private var lane = 0
+    /// The share of the full size used for movement: nearly all of it, less only after the link was truly full, and more again later.
+    private static let shares = [0.92, 0.7, 0.5]
+    private var rung = 0, lastRung = 0.0
     private var shrink: VTPixelTransferSession?, pools: [Int: CVPixelBufferPool] = [:]
     private let frames = DispatchQueue(label: "promptaway.screen", qos: .userInteractive)
     private var testTimer: DispatchSourceTimer?
@@ -164,9 +171,12 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
             // for a phone that only says what it has shown, count from when that next one left.
             let from = viewers[id]?.gots == true ? sent.at : flight.left.first { $0.captured > captured }?.at ?? sent.at
             let queued = now - from - flight.shortest - Double(sent.bytes) * 8 / bitRate
-            if queued > max(0.05, flight.shortest * 0.75), now - lastCut > max(0.2, flight.shortest * 2) {
+            // A relay's trips swing by 90 ms by themselves. That's a queue only if the link is busy, or the wait is really long.
+            let busy = flight.carries(now).map { (flight.delivered(now) ?? 0) > $0 * 0.5 } ?? true
+            if queued > (busy ? max(0.05, flight.shortest * 0.75) : 0.3), now - lastCut > max(0.2, flight.shortest * 2) {
                 lastCut = now
                 summary.cuts += 1
+                if lane % 2 == 1, now - lastRung > 0.4 { rung = min(rung + 1, Self.shares.count - 1); lastRung = now }
                 // Down to a little less than the link carries, if that's known. What was sent lately says nothing: a still screen needs little.
                 bitRate = max(Self.lowest, min(bitRate * 0.8, flight.carries(now).map { max($0 * 0.75, bitRate * 0.35) } ?? bitRate * 0.7))
                 if let session { tune(session) }
@@ -190,7 +200,7 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
             guard let self else { return }
             self.lock.lock()
             let hidden = self.sends == count && self.flights.values.contains { $0.newest > $0.seen }
-            let rests = self.sends == count && self.width != self.full.w
+            let rests = self.sends == count && self.lane % 2 == 1
             let sharpen = rests && Date().timeIntervalSince1970 - self.lastOffer > 0.35 && !self.waiting
             if sharpen { self.movingUntil = 0 }
             let buffer = hidden || rests ? self.lastSent : nil
@@ -271,7 +281,7 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
             do { try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: sound) } catch { log("Sound capture failed: \(error)") }
             guard let session = makeSession(width: w, height: h) else { return log("Video encoder unavailable") }
             self.stream = stream; self.session = session; width = w; height = h; forceKey = true
-            sessions = [w: session]; full = (w, h); movingUntil = 0; bitRate = Self.first; lastCut = 0
+            sessions = [w * 2: session]; lane = w * 2; full = (w, h); movingUntil = 0; clocks = [:]; bitRate = Self.first; lastCut = 0; rung = 0
             stream.startCapture { error in if let error { log("Screen capture didn't start: \(error.localizedDescription)") } }
         }
     }
@@ -320,7 +330,7 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         lock.lock(); defer { lock.unlock() }
         guard let session = makeSession(width: w, height: h) else { return }
         self.session = session; width = w; height = h; forceKey = true
-        sessions = [w: session]; full = (w, h); movingUntil = 0; bitRate = Self.first; lastCut = 0
+        sessions = [w * 2: session]; lane = w * 2; full = (w, h); movingUntil = 0; clocks = [:]; bitRate = Self.first; lastCut = 0; rung = 0
         let timer = DispatchSource.makeTimerSource(queue: frames)
         timer.schedule(deadline: .now(), repeating: ProcessInfo.processInfo.environment["PROMPTAWAY_SCREEN_TEST"] != "1" ? 1.0 / 60 : 0.1)
         timer.setEventHandler { [weak self] in
@@ -433,11 +443,14 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         return points == 0 ? 0 : Double(differ) / Double(points)
     }
 
-    /// The width for this moment. Call with the lock held.
-    private func wide(_ now: Double) -> Int {
+    private static let trial = InputControl.testing ? ProcessInfo.processInfo.environment["PROMPTAWAY_SCREEN_MOTION"].flatMap(Double.init) : nil
+    /// The width for this moment, and whether it's for movement the link has to work for. Call with the lock held.
+    private func wide(_ now: Double) -> (width: Int, moving: Bool) {
         // Small frames make a fast link look slower than it is, so above 6 Mbit/s a queue must have shown up too.
-        guard now < movingUntil, let link = flights.values.compactMap({ $0.carries(now) }).min(), link < 6_000_000 || (link < 12_000_000 && now - lastCut < 60) else { return full.w }
-        return min(full.w, max(960, Int(Double(full.w) * (link < 6_000_000 ? 0.5 : 0.7)))) & ~1
+        // Until the link is known, it's taken for a slow one.
+        let link = flights.values.compactMap { $0.carries(now) }.min() ?? 0
+        guard now < movingUntil, !flights.isEmpty, link < 6_000_000 || (link < 12_000_000 && now - lastCut < 60) else { return (full.w, false) }
+        return (min(full.w, max(960, Int(Double(full.w) * (Self.trial ?? Self.shares[rung])))) & ~1, true)
     }
 
     /// Makes [buffer] smaller on the graphics hardware. Runs on `frames`.
@@ -458,35 +471,43 @@ final class ScreenShare: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         lock.lock()
         guard session != nil, full.w > 0 else { return lock.unlock() }
         // A lot moved since the last picture: this one and the next go out smaller, if the link needs that.
-        if !again, let before = lastSent, Self.changed(picture, before) > 0.04 { movingUntil = Date().timeIntervalSince1970 + 1.5 }
+        if !again, let before = lastSent, Self.changed(picture, before) > 0.04 {
+            let now = Date().timeIntervalSince1970
+            if now > movingUntil, rung > 0, now - lastRung > 5 { rung -= 1; lastRung = now }      // a new movement: try a larger size
+            movingUntil = now + 0.8
+        }
         // Another size means another encoder, starting with a key frame, which the phone takes as the new size.
         var buffer = picture
         var switched = false
-        let bw = again ? width : wide(Date().timeIntervalSince1970), bh = Int((Double(bw) * Double(full.h) / Double(full.w)).rounded()) & ~1
+        let now = Date().timeIntervalSince1970, wish = again ? (width: width, moving: lane % 2 == 1) : wide(now)
+        let bw = wish.width, bh = Int((Double(bw) * Double(full.h) / Double(full.w)).rounded()) & ~1
         if bw != full.w { if let small = shrunk(picture, bw, bh) { buffer = small } }
         let aw = CVPixelBufferGetWidth(buffer), ah = CVPixelBufferGetHeight(buffer)
-        if aw != width, let next = sessions[aw] ?? makeSession(width: aw, height: ah) {
+        // Movement has its own encoder. One that has rested has bits saved up, and would spend them on a single huge frame.
+        let wanted = aw * 2 + (wish.moving ? 1 : 0)
+        if wanted != lane, let next = sessions[wanted] ?? makeSession(width: aw, height: ah) {
             switched = true
-            sessions[aw] = next; session = next; width = aw; height = ah; forceKey = true
+            sessions[wanted] = next; lane = wanted; session = next; width = aw; height = ah; forceKey = true
         }
         let session = session, key = forceKey, w = width, h = height
         if session != nil { forceKey = false }
-        let now = Date().timeIntervalSince1970
         let captured = UInt64(now * 1000)
         if !again {
             adapt(now, session); lastSent = picture; sends += 1
             // Already now, because at a low bit rate the encoder may drop the frame itself. Then a repeat takes its place.
             for id in flights.keys { flights[id]?.newest = captured }
         }
-        let count = sends, asks = !flights.isEmpty, rate = bitRate, share = w == full.w ? 0.4 : 1.0
+        let count = sends, asks = !flights.isEmpty, rate = bitRate, share = wish.moving ? 1.0 : 0.4, lane = lane
         lock.unlock()
         guard let session else { return }
         if switched { limit(session, rate, share) }
-        // The encoder's own clock. It gives each frame the bits for the time since the last one, so after a wait it would make a huge
-        // frame, which causes the next wait, and so on. A pause counts for a 30th of a second at most. Only `frames` runs this.
-        let real = CACurrentMediaTimeSafe()
-        clock += min(max(real - lastReal, 0.001), 1.0 / 30)
-        lastReal = real
+        // Each encoder's own clock. It gives a frame the bits for the time since the last one, so while things move, a wait would make
+        // a huge frame, which causes the next wait, and so on. There a pause counts for a 30th of a second at most. A rest counts
+        // in full, so what a sharp picture cost is paid off before the next movement. Only `frames` runs this.
+        let real = CACurrentMediaTimeSafe(), before = clocks[lane] ?? (clock: 1.0, real: real)
+        let gap = max(real - before.real, 0.001)
+        let clock = before.clock + (wish.moving ? min(gap, switched ? 0.12 : 1.0 / 30) : gap)
+        clocks[lane] = (clock, real)
         let at = clock
         if !again, asks { push(after: count) }
         let options = key ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
