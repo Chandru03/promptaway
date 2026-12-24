@@ -25,6 +25,10 @@ Facts that took effort to learn. Checked on 2026-12-23 with Claude Code 2.1.312 
 - VS Code's extension brings its own `claude`, often newer than the terminal's: 2.1.357 with Opus 5.6 and Sonnet 5.6, beside 2.1.312 without them on Chandru's Mac, where automatic updates are off. The terminal's was then updated to 2.1.358 by hand. VS Code removes the old one when it updates.
 - Apps opened from Finder get a bare `PATH`. We ask the login shell for the real one.
 
+- When Promptaway joins a session that's already working, it doesn't know since when. The recap goes back to the person's last prompt before that. `workingSince` can be up to about 12 s late for a session just started in VS Code.
+- Swift's regular expressions have no lookbehind, and `\b` sees no word boundary after the colon in `:app:test`.
+- An agent may use a command that needs permission just to find a file. Tests that wait for an agent must answer it.
+
 ## Sharing a session with VS Code (tested with extension 2.1.357)
 - `claudeCode.claudeProcessWrapper` gets the real `claude` path as its first argument. VS Code also uses it for short calls without `--input-format stream-json`, which must pass straight through.
 - Two writers on one `claude` stdin work. Prompts queue, and `--replay-user-messages` echoes each one, which VS Code shows even if it didn't send it.
@@ -41,6 +45,17 @@ Facts that took effort to learn. Checked on 2026-12-23 with Claude Code 2.1.312 
 - Each bridge uses about 3.4 to 4.1 MB.
 
 ## Android
+- A notification becomes a Live Update (Android 16 and later) with the `POST_PROMOTED_NOTIFICATIONS` permission, `EXTRA_REQUEST_PROMOTED_ONGOING`, a title, ongoing, not colorized, a channel above the lowest importance, and the standard, BigText, Call, Progress or Metric style. `dumpsys notification` then shows `PROMOTED_ONGOING`. Tested on an Android 17 emulator with a foreground service's notification on a low-importance channel.
+- Without `setShortCriticalText`, the status bar shows the running time. "Needs you" fits. `ProgressStyle` shows two lines of text and cuts the rest.
+- **Samsung's live notifications** (read from One UI 9 on the Fold and tried there, 2026-12-24). All extras start with `android.ongoingActivityNoti.`:
+  - `style` 1 plus the manifest entry `com.samsung.android.support.ongoing_activity` gets an app into One UI's list, but the chip stays hidden ("Not promoted state") unless Samsung lists the app, `automation` is set, or `enable_notification_nowbar_test` is 1. There's no switch for a single app.
+  - `automation` makes the standard layout say "Gemini Intelligence" (`notification_automation_app_name`), adds a rainbow glow, and shows the Gemini app's icon in the Now Bar, always.
+  - `expandedRemoteView` is removed by the phone for apps not on Samsung's list. `chipExpandedView` and `chronometerRemoteView` aren't. The second takes any view, and with position 2 it fills the row under the title, in the card and in the Now Bar (471 x 125 px there).
+  - With `nowbarRemoteView`, the Now Bar also draws its own text on top. Don't use it.
+  - A log line `call chip list: []` appears even when the chip is showing, so it proves nothing. We once read it as a refusal.
+- An `<animated-image>` with `autoStart` moves by itself in views the system draws for us (chip, card, Now Bar).
+- `LivePreview` in the debug build shows any mix of agents on a real phone without a Mac. While someone uses the phone, don't take screenshots of it.
+- `uiautomator dump` fails while a running time is on screen. Tap by position.
 - A `BasicTextField` given a plain `String` keeps its cursor where it was when the text changes from outside, so a skill or agent picked from a list left typing in the middle. Use a `TextFieldValue` and put the cursor at the end on outside changes.
 - `PromptawayChecks serve` lists all of the Mac's real sessions, read-only, next to the test's own. Screenshots from emulator tests therefore show their names: keep them out of the repo, and tap only the test's session.
 - Android 17 asks before an app may reach local network addresses (`ACCESS_LOCAL_NETWORK`).

@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. `android-app` now holds everything: `ios-app` was merged into it on 2026-12-24, and Android has the iPhone app's model, effort, mode, agents, skills and plan usage.
+Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. The branch `done-and-live` adds endings, recaps and the live notification to the Mac and Android apps. **Its code is only on Chandru's Mac so far**, not committed or pushed. `android-app` holds everything: `ios-app` was merged into it on 2026-12-24, and Android has the iPhone app's model, effort, mode, agents, skills and plan usage.
 
 ## Works and was tested
 - Mac app: menu bar, main window, login item, restart after a crash
@@ -15,6 +15,8 @@ Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. 
 - **Moving a session to the phone** when it can't be joined, from VS Code or a terminal, at once or when its turn ends. Same conversation, no reload. Sending a message in the same VS Code tab takes it back, connected. Tested with the real extension in a separate profile and with a real terminal session.
 - **Prompts while Claude works:** queued, listed, removable, or sent now. Running commands can move to the background. Tested on the server and the phone page. On Android and iPhone the buttons are only built, checked as images (iPhone) and unit-tested.
 - **Notifications on Android** when an agent asks a question or needs permission, also with the phone locked. One: "This agent is waiting for your answer". Several: "3 questions are waiting". Tapping opens the question. Tested on the emulator with a PIN and in Doze, not yet on the Fold.
+- **"Tell me when it's done" on Android**: a bell in each session. The notification says how long it took, how many files changed and how the tests went, and opens a recap card with the files and Claude's question. The Mac's side was tested live with a stand-in editor, the phone's on an Android 17 foldable emulator with a pretend Mac. Not yet on the Fold.
+- **Running agents as a live notification on the Fold**, with little animated bots in the status bar chip, the card and the lock screen's Now Bar. Seen on the Fold (cover screen) with made-up sessions: one, three and six at work, one waiting, all done, an error. Nothing overlaps, and the Now Bar shows no names. **Gemini's logo and glow are still there**, until the phone's developer switch for all apps is on.
 - Phone page and Android app: pair, read, prompt, approve, stop. Prompts written while the Mac is unreachable are sent once when it returns.
 - Android on an emulator shaped like the Z Fold 8: two panes unfolded, one folded, a half-written prompt survives folding, and the session list can be hidden
 - The Android app on Chandru's Z Fold 8: paired over Tailscale, and the session list shows on the inner screen
@@ -30,6 +32,7 @@ Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. 
 - The deck was redesigned after Nimvo's photos: a keyboard plate, capital letters, bare function icons, a voice button, and a smaller keyboard on the cover screen.
 
 ## Not tested yet
+- The bell and the recap on the Fold. For the live notification: the final version with real sessions, the notification panel on a locked phone (names must not show), the change between locked and unlocked, the inner screen, the always-on display, the battery it uses, and the phone without Gemini's flag
 - Unlocking a real locked Mac
 - Controlling the real Mac from the Fold
 - **iPhone notifications** with the phone locked, how long iOS lets the app stay connected, the banner and sound themselves (Sleep Focus was on during the test), and tapping one
@@ -60,6 +63,8 @@ Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. 
 
 ## Next
 Chandru asked on 2026-12-24 for the Mac's screen to be as quick as possible (60 to 120 fps). Next for it: zoom that asks the Mac for a sharper part of the screen, and a direct connection when Tailscale has to use a relay.
+
+The iPhone app doesn't have the bell, the recap or the live notification. Chandru asked not to change the iPhone app in that session. `docs/API.md` describes what it needs.
 
 Then:
 1. Use the Android app over Tailscale for a few days, with VS Code connected.
