@@ -1,6 +1,6 @@
 # Status
 
-Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. The branch `done-and-live` adds endings, recaps and the live notification to the Mac and Android apps. **Its code is only on Chandru's Mac so far**: committed there on the branch `live-polish`, together with one-window mode and the new bots, and not pushed. `android-app` holds everything: `ios-app` was merged into it on 2026-12-24, and Android has the iPhone app's model, effort, mode, agents, skills and plan usage.
+Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. The branch `done-and-live` adds endings, recaps and the live notification to the Mac and Android apps. Its code is on the branch `live-polish`, together with one-window mode and the new bots, which aren't installed anywhere yet. `android-app` holds everything: `ios-app` was merged into it on 2026-12-24, and Android has the iPhone app's model, effort, mode, agents, skills and plan usage.
 
 ## Works and was tested
 - Mac app: menu bar, main window, login item, restart after a crash
