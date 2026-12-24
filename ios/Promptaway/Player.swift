@@ -131,6 +131,9 @@ final class SoundPlayer: @unchecked Sendable {
     private let state = OSAllocatedUnfairLock(initialState: Playing())
     private let queue = DispatchQueue(label: "promptaway.sound", qos: .userInteractive)
     private let opus = OpusDecoder()
+    #if DEBUG
+    private var count = 0
+    #endif
     private var engine: AVAudioEngine?, watchers: [NSObjectProtocol] = [], closed = false
 
     /// Setting up the speaker can take a second or two, so it never happens on the picture's queue.
@@ -178,6 +181,10 @@ final class SoundPlayer: @unchecked Sendable {
         queue.async { [self] in
             guard !closed, let pcm = opus?.decode(packet) else { return }
             state.withLock { $0.buffer.put(pcm) }
+            #if DEBUG
+            count += 1
+            if count % 100 == 0 { let (gaps, wait, loud) = state.withLock { ($0.buffer.gaps, $0.buffer.target, pcm.contains { $0 != 0 }) }; print("sound: \(count) pieces, speaker \(engine?.isRunning == true ? "running" : "STOPPED"), \(gaps) gaps, waits \(wait) ms, \(loud ? "tone" : "SILENT")") }
+            #endif
         }
     }
     func close() { queue.async { [self] in closed = true; engine?.stop(); engine = nil } }

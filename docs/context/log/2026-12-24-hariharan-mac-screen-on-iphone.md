@@ -12,7 +12,7 @@ Push our work, take over Chandru's changes, bring them to the iPhone, test every
 ## What failed
 - The picture crawled at first: setting up sound blocked its queue for 2 s.
 - `queue_and_move.py` failed in 3 of 6 runs. Two were Claude watching a background command, once the test didn't wait for a new session to be ready. The test now does both properly. The app was right.
-- The test on the real iPhone was cut short, because Hariharan was using the phone. So nobody has seen the picture on it yet.
+- The first test on the real iPhone was cut short, because Hariharan was using the phone. They then asked for it, and it ran twice: 60 frames a second, sound playing, and all input arriving. It showed that some key symbols were drawn tiny, which is fixed.
 
 ## For Chandru
 - Android's screen connection gives up after 15 s without data (`soTimeout`). A still Mac with sound off may send nothing that long.

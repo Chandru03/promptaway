@@ -61,6 +61,18 @@ final class Remote {
     }
 
     #if DEBUG
+    /// Uses the controls by themselves, the way fingers would, for scripts/ios_live.sh.
+    func demonstrate(_ second: Int) {
+        let frame = picture.frame, t = second * 1000
+        switch second {
+        case 4: picture.down(1, CGPoint(x: frame.minX + frame.width * 0.25, y: frame.midY), t); picture.up(1, t + 50)
+        case 5: keys.modDown("cmd"); keys.press(MacLayout.compactLetters[2][3]); keys.modUp("cmd", t)
+        case 6: send(Input(t: "text", s: "Labas, வணக்கம் 👋"))
+        case 10: trackpad.down(1, 50, 50, t); for i in 1...20 { trackpad.move(1, 50 + Double(i) * 6, 50 - Double(i) * 2, t + i * 8) }; trackpad.up(1, t + 200)
+        case 11: trackpad.down(1, 50, 50, t); trackpad.down(2, 90, 50, t); trackpad.up(1, t + 60); trackpad.up(2, t + 65)
+        default: break
+        }
+    }
     func setDemo() { connected = true; stats = ScreenStats(fps: 58, delay: 74, kbps: 2900, width: 1568, height: 1018) }
     #endif
 }
@@ -77,6 +89,10 @@ final class ScreenLayer: UIView {
     }
     required init?(coder: NSCoder) { fatalError() }
     override func layoutSubviews() { super.layoutSubviews(); CATransaction.begin(); CATransaction.setDisableActions(true); video.frame = bounds; CATransaction.commit() }
+
+    #if DEBUG
+    var state: String { "\(renderer.status == .rendering ? "rendering" : renderer.status == .failed ? "FAILED" : "unknown")\(renderer.error.map { " \($0)" } ?? "")" }
+    #endif
 
     /// Called on the decoder's queue.
     nonisolated func show(_ picture: CMSampleBuffer) {
@@ -125,7 +141,15 @@ struct MacScreen: View {
         .task(id: Run(active: phase != .background, attempt: attempt)) {
             #if DEBUG
             if let live = Demo.live {
-                let report = Task { while !Task.isCancelled { try? await Task.sleep(for: .seconds(1)); print("live: \(remote.stats), \(remote.problem ?? "no problem")") } }
+                let report = Task {
+                    for second in 1... {
+                        try? await Task.sleep(for: .seconds(1))
+                        if Task.isCancelled { return }
+                        let front = UIApplication.shared.applicationState == .active
+                        print("live: \(front ? "front" : "away") \(second) s, \(remote.stats), \(remote.problem ?? "no problem"), picture \(remote.layer.state)")
+                        if front { remote.demonstrate(second); if second == 9 { mode = .trackpad } }
+                    }
+                }
                 await remote.run { _ in live }
                 return report.cancel()
             }

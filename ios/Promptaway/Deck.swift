@@ -306,6 +306,9 @@ private struct KeyCap: View {
         }
     }
 
+    private static let symbols = ["⇧": "shift", "⇪": "capslock", "⇥": "arrow.right.to.line", "⌫": "delete.left", "⌃": "control", "⌥": "option", "⌘": "command",
+                                  "←": "arrow.left", "→": "arrow.right", "↑": "arrow.up", "↓": "arrow.down"]
+
     @ViewBuilder private var label: some View {
         if let glyph = def.glyph { GlyphIcon(glyph).frame(width: 18, height: 18) }
         else if let upper = def.upper, def.label.first?.isLetter != true {
@@ -316,6 +319,9 @@ private struct KeyCap: View {
         } else if def.small {
             Text(narrow && def.label == "caps lock" ? "caps" : def.label).font(Deck.font(narrow ? 10 : 11)).lineLimit(1).minimumScaleFactor(0.7)
                 .padding(.horizontal, narrow ? 4 : 7).padding(.vertical, 5).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+        } else if let symbol = Self.symbols[def.label] {
+            // The phone's fallback font draws these characters tiny, so they're Apple's symbols.
+            Image(systemName: symbol).font(.system(size: 17, weight: .medium)).minimumScaleFactor(0.5)
         } else if def.label != " " {
             // Capital letters, as printed on a Mac's keys. What's typed still follows shift and caps lock.
             Text(def.label.uppercased()).font(Deck.font(def.mod != nil || def.label.count > 1 ? 17 : 19)).minimumScaleFactor(0.5).lineLimit(1)

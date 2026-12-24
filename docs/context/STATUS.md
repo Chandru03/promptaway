@@ -27,11 +27,11 @@ Updated 2026-12-24. Mac app, first Android app and first iPhone app, all 0.1.0. 
 
 - **Unlocking the Mac with a fingerprint**, like Nimvo's Face ID. The password is kept only on the phone, encrypted with a key that opens only after the fingerprint or the phone's PIN. The Mac types it only at its lock screen. Tested on the emulator against the Mac's test mode.
 - **The Mac's sound** while its screen is open, as Opus. On the Fold, with a buffer that adapts to the network, its log showed no gaps in 3,500 pieces.
-- **The Mac's screen on the iPhone**, with the same keyboard, trackpad, typing, sound and unlock card as Android. On Hariharan's iPhone 14 Pro Max, over Tailscale, a made-up test screen arrived at 50 frames a second and 6 Mbit/s with no errors. Pictures, the pointer and the keyboard were seen in a Mac build of the same app. Input, the password's route and sound decoding pass against the real server in `ios_checks.sh`.
+- **The Mac's screen on the iPhone**, with the same keyboard, trackpad, typing, sound and unlock card as Android. On Hariharan's iPhone 14 Pro Max, over Tailscale, a made-up screen that changes everywhere ran at 60 frames a second, about 58 ms behind, and the sound played with at most 2 short gaps in 16 s. Screenshots of the phone show the picture, keyboard and trackpad. Taps, a shortcut, typing in several scripts and the trackpad, driven by the app itself, reached the Mac. Input, the password's route and sound decoding pass against the real server in `ios_checks.sh`.
 - The deck was redesigned after Nimvo's photos: a keyboard plate, capital letters, bare function icons, a voice button, and a smaller keyboard on the cover screen.
 
 ## Not tested yet
-- **On a real iPhone:** seeing the picture with one's own eyes, controlling the real Mac, hearing its sound, Face ID and saving the password, voice typing, zooming, and haptics. Hariharan's Mac still has to allow Screen & System Audio Recording and Accessibility.
+- **On a real iPhone:** seeing and controlling the real Mac and hearing its sound, Face ID and saving the password, voice typing, zooming, and haptics. Hariharan's Mac still has to allow Screen & System Audio Recording and Accessibility.
 - Unlocking a real locked Mac
 - Controlling the real Mac from the Fold
 - **iPhone notifications** with the phone locked, how long iOS lets the app stay connected, the banner and sound themselves (Sleep Focus was on during the test), and tapping one
